@@ -1,0 +1,436 @@
+import type { AccountUsage, Bucket } from "./types";
+
+export const STATUS_LABEL: Record<AccountUsage["status"], string> = {
+  ok: "Active",
+  low: "Low",
+  exhausted: "Exhausted",
+  error: "Error",
+  pending: "Pending",
+};
+
+export interface TzConfig {
+  iana?: string | null;
+  offsetMin?: number;
+}
+
+export function windowLabelEn(win: string): string {
+  return win === "5h" ? "5h" : "Weekly";
+}
+
+export function shortEmail(email: string): string {
+  const at = email.indexOf("@");
+  return at > 0 ? email.slice(0, at) : email;
+}
+
+export function splitEmail(email: string): [string, string] {
+  const at = email.indexOf("@");
+  return at > 0 ? [email.slice(0, at), email.slice(at)] : [email, ""];
+}
+
+export function allShareDomain(accounts: AccountUsage[]): boolean {
+  if (accounts.length <= 1) return false;
+  const first = splitEmail(accounts[0].email)[1];
+  return Boolean(first) && accounts.every((a) => splitEmail(a.email)[1] === first);
+}
+
+export function fmtDelta(secs: number): string {
+  const s = Math.floor(secs);
+  if (s <= 0) return "reset · awaiting sync";
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const remS = s % 60;
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+  if (m > 0) return `${m}m ${String(remS).padStart(2, "0")}s`;
+  return `${remS}s`;
+}
+
+export function fmtDeltaCompact(secs: number): string {
+  const s = Math.floor(secs);
+  if (s <= 0) return "syncing";
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h${String(m).padStart(2, "0")}m`;
+  return `${Math.max(1, m)}m`;
+}
+
+export function fmtAgo(ts: number, nowSec: number): string {
+  if (!ts) return "never";
+  const diff = Math.max(0, nowSec - ts);
+  if (diff < 15) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+export function syncFreshness(newestSeen: number, nowSec: number): "fresh" | "stale" | "dead" {
+  if (!newestSeen) return "dead";
+  const age = Math.max(0, nowSec - newestSeen);
+  if (age <= 35 * 60) return "fresh";
+  if (age <= 2 * 3600) return "stale";
+  return "dead";
+}
+
+/**
+ * Extract local calendar parts (year, month 1-12, day, weekday, hour, minute)
+ * in the server's exact configured timezone (IANA ZoneInfo or fixed offset).
+ */
+function getZonedParts(epochSec: number, tz: TzConfig) {
+  const ms = epochSec * 1000;
+  if (tz.iana) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz.iana,
+        year: "numeric",
+        month: "numeric",
+        day: "numeric",
+        weekday: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).formatToParts(new Date(ms));
+      const map: Record<string, string> = {};
+      for (const p of parts) map[p.type] = p.value;
+      return {
+        year: Number(map.year),
+        month: Number(map.month),
+        day: Number(map.day),
+        weekday: map.weekday || "",
+        hhmm: `${map.hour}:${map.minute}`,
+      };
+    } catch {
+      // fall through to fixed offset
+    }
+  }
+  const offMs = (tz.offsetMin ?? 0) * 60_000;
+  const d = new Date(ms + offMs);
+  const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
+    weekday: weekdays[d.getUTCDay()],
+    hhmm: `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`,
+  };
+}
+
+/**
+ * Convert a calendar date (year, month 1-12, day) at 00:00:00 in the configured TZ
+ * into an exact Unix epoch second — DST-safe for IANA zones.
+ */
+function zonedMidnightEpoch(year: number, month: number, day: number, tz: TzConfig): number {
+  const utcGuess = Math.floor(Date.UTC(year, month - 1, day, 0, 0, 0) / 1000);
+  if (!tz.iana) {
+    return utcGuess - (tz.offsetMin ?? 0) * 60;
+  }
+  // Converge exact local midnight in IANA timezone (handles DST spring/fall cleanly)
+  let ts = utcGuess - (tz.offsetMin ?? 0) * 60;
+  for (let i = 0; i < 3; i++) {
+    const p = getZonedParts(ts, tz);
+    const [h, m] = p.hhmm.split(":").map(Number);
+    const localDayUtc = Date.UTC(p.year, p.month - 1, p.day) / 1000;
+    const targetDayUtc = Date.UTC(year, month - 1, day) / 1000;
+    const diffSec = (localDayUtc - targetDayUtc) + h * 3600 + m * 60;
+    if (diffSec === 0) break;
+    ts -= diffSec;
+  }
+  return ts;
+}
+
+/**
+ * Format a reset timestamp in the server's configured TZ:
+ * "Today 22:03" or "Tue 12:34" (unambiguous, DST-safe, matches Reset Calendar).
+ */
+export function formatResetClock(resetTs: number | null, nowSec: number, tz: TzConfig): string {
+  if (!resetTs) return "—";
+  const r = getZonedParts(resetTs, tz);
+  const n = getZonedParts(nowSec, tz);
+  if (r.year === n.year && r.month === n.month && r.day === n.day) {
+    return `Today ${r.hhmm}`;
+  }
+  return `${r.weekday} ${r.hhmm}`;
+}
+
+export interface CalendarBand {
+  key: string;
+  label: string;
+  startTs: number;
+  endTs: number;
+  leftPct: number;
+  widthPct: number;
+  isToday: boolean;
+}
+
+/**
+ * Build real midnight-aligned day bands in the server's configured timezone
+ * spanning [nowSec .. midnight + 7 days], with zero DST skip/duplicate bugs.
+ */
+export function buildMidnightCalendar(nowSec: number, tz: TzConfig): {
+  startTs: number;
+  endTs: number;
+  bands: CalendarBand[];
+  rangeLabel: string;
+} {
+  const n = getZonedParts(nowSec, tz);
+  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+  // 9 midnight boundaries covering [nowSec .. nowSec + 7d] (up to 8 calendar days, e.g. Thu 3 .. Thu 10)
+  const midnights: { ts: number; year: number; month: number; day: number; weekday: string }[] = [];
+  for (let i = 0; i <= 8; i++) {
+    const cal = new Date(Date.UTC(n.year, n.month - 1, n.day + i));
+    const y = cal.getUTCFullYear();
+    const m = cal.getUTCMonth() + 1;
+    const d = cal.getUTCDate();
+    const wd = weekdays[cal.getUTCDay()];
+    midnights.push({ ts: zonedMidnightEpoch(y, m, d, tz), year: y, month: m, day: d, weekday: wd });
+  }
+
+  const startTs = nowSec;
+  const endTs = nowSec + 7 * 86400;
+  const totalSpan = Math.max(1, endTs - startTs);
+
+  const bands: CalendarBand[] = [];
+  let lastVisibleIdx = 0;
+  for (let i = 0; i < 8; i++) {
+    const bStart = Math.max(startTs, midnights[i].ts);
+    const bEnd = Math.min(endTs, midnights[i + 1].ts);
+    if (bEnd <= bStart) continue;
+    lastVisibleIdx = i;
+    const leftPct = ((bStart - startTs) / totalSpan) * 100;
+    const widthPct = ((bEnd - bStart) / totalSpan) * 100;
+    bands.push({
+      key: `${midnights[i].year}-${midnights[i].month}-${midnights[i].day}`,
+      label: i === 0 ? "Today" : `${midnights[i].weekday} ${midnights[i].day}`,
+      startTs: bStart,
+      endTs: bEnd,
+      leftPct,
+      widthPct,
+      isToday: i === 0,
+    });
+  }
+
+  const first = midnights[0];
+  const last = midnights[lastVisibleIdx];
+  const rangeLabel = `${monthNames[first.month - 1]} ${first.day} – ${monthNames[last.month - 1]} ${last.day}`;
+  return { startTs, endTs, bands, rangeLabel };
+}
+
+export function findBucket(acc: AccountUsage, groupKey: "gemini" | "claude", win: "5h" | "weekly"): Bucket | undefined {
+  const g = acc.groups.find((x) =>
+    groupKey === "gemini" ? x.name.toLowerCase().includes("gemini") : x.name.toLowerCase().includes("claude")
+  );
+  return g?.buckets.find((b) => b.window === win);
+}
+
+export function accountScore(acc: AccountUsage): number {
+  const gw = findBucket(acc, "gemini", "weekly")?.remaining ?? 0;
+  const cw = findBucket(acc, "claude", "weekly")?.remaining ?? 0;
+  const g5 = findBucket(acc, "gemini", "5h");
+  const c5 = findBucket(acc, "claude", "5h");
+  const s5 = (g5 && !g5.disabled ? g5.remaining : 0) + (c5 && !c5.disabled ? c5.remaining : 0);
+  return gw * 2 + cw * 2 + s5;
+}
+
+export function bucketSortScore(acc: AccountUsage, groupKey: "gemini" | "claude", win: "5h" | "weekly"): number {
+  const b = findBucket(acc, groupKey, win);
+  if (!b || b.disabled) return -1;
+  return b.remaining;
+}
+
+export function earliestResetTs(acc: AccountUsage): number {
+  let min = Number.POSITIVE_INFINITY;
+  for (const g of acc.groups) {
+    for (const b of g.buckets) {
+      if (!b.disabled && b.reset_ts && (b.window === "weekly" || b.remaining < 0.99)) {
+        if (b.reset_ts < min) min = b.reset_ts;
+      }
+    }
+  }
+  return min;
+}
+
+export function historyStats(points: [number, number][]): {
+  count: number;
+  min: number;
+  max: number;
+  hasTrend: boolean;
+  spanLabel: string;
+} {
+  if (!points || points.length === 0) {
+    return { count: 0, min: 0, max: 0, hasTrend: false, spanLabel: "" };
+  }
+  let min = Infinity;
+  let max = -Infinity;
+  for (const [, v] of points) {
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  const spanSec = Math.max(0, points[points.length - 1][0] - points[0][0]);
+  let spanLabel = "";
+  if (spanSec >= 3600) {
+    spanLabel = `${Math.round(spanSec / 3600)}h`;
+  } else if (spanSec >= 60) {
+    spanLabel = `${Math.round(spanSec / 60)}m`;
+  }
+  return {
+    count: points.length,
+    min,
+    max,
+    hasTrend: points.length >= 2 && max - min >= 2,
+    spanLabel,
+  };
+}
+
+export function windowElapsedPct(resetTs: number | null, win: string, nowSec: number): number | null {
+  if (!resetTs) return null;
+  const totalSec = win === "5h" ? 5 * 3600 : 7 * 86400;
+  const left = Math.max(0, resetTs - nowSec);
+  const elapsed = Math.max(0, Math.min(totalSec, totalSec - left));
+  return Math.round((elapsed / totalSec) * 100);
+}
+
+export function pacingTargetPct(resetTs: number | null, win: string, nowSec: number): number | null {
+  const elapsed = windowElapsedPct(resetTs, win, nowSec);
+  if (elapsed === null) return null;
+  return Math.max(0, Math.min(100, 100 - elapsed));
+}
+
+/**
+ * Outcome-focused forecast using numeric rate_pct_per_hour from server:
+ * - Safe burn:  "~86% left at reset"
+ * - Risky burn: "Depletes Sat 03:00 — 2d 9h early"
+ */
+export function evaluateForecast(
+  bucket: Bucket,
+  nowSec: number,
+  tz: TzConfig
+): { urgent: boolean; summary: string } | null {
+  if (bucket.disabled || bucket.pct <= 0 || !bucket.reset_ts) return null;
+  const secsToReset = bucket.reset_ts - nowSec;
+  if (secsToReset <= 0) return { urgent: false, summary: "Reset passed — awaiting next poll" };
+
+  let ratePerHr = bucket.rate_pct_per_hour ?? null;
+  if (ratePerHr === null && bucket.rate) {
+    const m = bucket.rate.match(/-?([\d.]+)%\/([hd])/);
+    if (m) {
+      const v = parseFloat(m[1]);
+      if (Number.isFinite(v) && v > 0) ratePerHr = m[2] === "d" ? v / 24 : v;
+    }
+  }
+  if (!ratePerHr || ratePerHr <= 0) return null;
+
+  const hoursToReset = secsToReset / 3600;
+  const projectedLoss = ratePerHr * hoursToReset;
+  const projectedLeft = Math.round(bucket.pct - projectedLoss);
+
+  if (projectedLeft > 0) {
+    return {
+      urgent: false,
+      summary: `~${projectedLeft}% left at reset`,
+    };
+  }
+  const secsUntilEmpty = Math.max(60, (bucket.pct / ratePerHr) * 3600);
+  const emptyTs = nowSec + secsUntilEmpty;
+  const earlySecs = Math.max(60, secsToReset - secsUntilEmpty);
+  return {
+    urgent: true,
+    summary: `Depletes ${formatResetClock(emptyTs, nowSec, tz)} — ${fmtDeltaCompact(earlySecs)} early`,
+  };
+}
+
+export interface PoolModelSummary {
+  sumQuotas: number;
+  totalQuotas: number;
+  active5hAvgPct: number | null;
+  segments: { email: string; pct: number; status: AccountUsage["status"] }[];
+}
+
+export function computePoolStats(accounts: AccountUsage[]) {
+  let active = 0;
+  let exhausted = 0;
+  let bestAccount: AccountUsage | null = null;
+  let bestScore = -1;
+
+  const buildModel = (key: "gemini" | "claude"): PoolModelSummary => {
+    let sumRem = 0;
+    let active5hCount = 0;
+    let active5hSum = 0;
+    const segments: PoolModelSummary["segments"] = [];
+    for (const acc of accounts) {
+      const wk = findBucket(acc, key, "weekly");
+      const b5 = findBucket(acc, key, "5h");
+      const pct = wk && !wk.disabled ? wk.pct : 0;
+      sumRem += pct / 100;
+      if (b5 && !b5.disabled) {
+        active5hCount++;
+        active5hSum += b5.pct;
+      }
+      segments.push({ email: acc.email, pct, status: acc.status });
+    }
+    return {
+      sumQuotas: Math.round(sumRem * 10) / 10,
+      totalQuotas: accounts.length,
+      active5hAvgPct: active5hCount > 0 ? Math.round(active5hSum / active5hCount) : null,
+      segments,
+    };
+  };
+
+  for (const acc of accounts) {
+    if (acc.status === "ok" || acc.status === "low") {
+      active++;
+      const s = accountScore(acc);
+      if (s > bestScore) {
+        bestScore = s;
+        bestAccount = acc;
+      }
+    }
+    if (acc.status === "exhausted") exhausted++;
+  }
+
+  return {
+    total: accounts.length,
+    active,
+    exhausted,
+    bestAccount,
+    bestEmail: bestAccount?.email ?? null,
+    gemini: buildModel("gemini"),
+    claude: buildModel("claude"),
+  };
+}
+
+export function barTone(pct: number): string {
+  if (pct >= 20) return "bg-zinc-900 dark:bg-zinc-200";
+  if (pct > 0) return "bg-amber-600 dark:bg-amber-500";
+  return "bg-red-600/75 dark:bg-red-500/70";
+}
+
+export function textTone(pct: number): string {
+  if (pct >= 20) return "text-foreground";
+  if (pct > 0) return "text-amber-700 dark:text-amber-400";
+  return "text-muted-foreground";
+}
+
+export function formatCopySummary(accounts: AccountUsage[], nowSec: number, tz: TzConfig): string {
+  return accounts
+    .map((acc) => {
+      const lines = [acc.email];
+      for (const g of acc.groups) {
+        const active = g.buckets.filter((b) => !b.disabled);
+        const parts = active.map((b) => {
+          const meta: string[] = [];
+          if (b.rate) meta.push(b.rate);
+          if (b.reset_ts) {
+            meta.push(`${formatResetClock(b.reset_ts, nowSec, tz)} · ${fmtDelta(b.reset_ts - nowSec)}`);
+          }
+          return `${windowLabelEn(b.window)} ${b.pct}%${meta.length ? ` (${meta.join(" · ")})` : ""}`;
+        });
+        lines.push(`${g.name}: ${parts.join(" · ") || "Locked"}`);
+      }
+      return lines.join("\n");
+    })
+    .join("\n\n");
+}

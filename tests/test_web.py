@@ -1,0 +1,245 @@
+import base64
+import datetime as dt
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import bot  # noqa: E402
+import web  # noqa: E402
+
+UTC = dt.timezone.utc
+
+
+class WebTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        bot.STATE_FILE = os.path.join(self.tmp.name, "state.json")
+        bot.ENV_FILE = os.path.join(self.tmp.name, "config.env")
+        with open(bot.ENV_FILE, "w") as f:
+            f.write("TELEGRAM_BOT_TOKEN=123456:SECRET_TOKEN\nTELEGRAM_CHAT_ID=-100123\nBOT_LANG=ko\nTZ=Asia/Seoul\n")
+        os.chmod(bot.ENV_FILE, 0o600)
+        web._refresh_state["running"] = False
+        web._refresh_state["last_ts"] = 0.0
+
+        # Seed a realistic v2 state
+        now = dt.datetime.now(UTC)
+        future_5h = (now + dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        future_wk = (now + dt.timedelta(days=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now_ts = int(now.timestamp())
+        state = {
+            "version": 2,
+            "last_daily": "2026-12-03",
+            "accounts": {
+                "alice@gmail.com": {
+                    "email": "alice@gmail.com",
+                    "last_seen": now_ts - 60,
+                    "last_post": now_ts - 3600,
+                    "buckets": {
+                        "gemini-5h": {"label": "Gemini 5h", "window": "5h", "remaining": 0.72,
+                                      "level": 0, "reset": future_5h, "disabled": False},
+                        "gemini-weekly": {"label": "Gemini 주간", "window": "weekly", "remaining": 0.65,
+                                          "level": 0, "reset": future_wk, "disabled": False},
+                    },
+                    "history": {
+                        "gemini-5h": [[now_ts - 3600, 0.90, future_5h], [now_ts - 60, 0.72, future_5h]],
+                    },
+                },
+                "bob@gmail.com": {
+                    "email": "bob@gmail.com",
+                    "last_seen": now_ts - 120,
+                    "last_post": now_ts - 7200,
+                    "buckets": {
+                        "gemini-5h": {"label": "Gemini 5h", "window": "5h", "remaining": 0.5,
+                                      "level": 0, "reset": None, "disabled": True},
+                        "gemini-weekly": {"label": "Gemini 주간", "window": "weekly", "remaining": 0.0,
+                                          "level": 3, "reset": future_wk, "disabled": False},
+                    },
+                    "history": {},
+                },
+            },
+        }
+        bot.save_state(bot.STATE_FILE, state)
+
+        self.refresh_calls = 0
+
+        def fake_refresh():
+            self.refresh_calls += 1
+            return 0
+
+        self.srv = web.create_server("127.0.0.1", 0, refresh_runner=fake_refresh)
+        self.port = self.srv.server_port
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.srv.shutdown)
+        self.addCleanup(self.srv.server_close)
+
+    def req(self, path, method="GET", headers=None):
+        r = urllib.request.Request("http://127.0.0.1:%d%s" % (self.port, path),
+                                   data=b"" if method == "POST" else None,
+                                   method=method, headers=headers or {})
+        try:
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                return resp.status, dict(resp.headers), resp.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8")
+            hdrs = dict(e.headers)
+            e.close()
+            return e.code, hdrs, body
+
+    def test_healthz_and_dashboard_html(self):
+        code, hdrs, body = self.req("/healthz")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body), {"ok": True})
+
+        code, hdrs, html_body = self.req("/")
+        self.assertEqual(code, 200)
+        self.assertIn("Antigravity", html_body)
+        self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+
+    def test_api_usage_and_no_secret_leak(self):
+        code, _, body = self.req("/api/usage")
+        self.assertEqual(code, 200)
+        self.assertNotIn("SECRET_TOKEN", body)
+        data = json.loads(body)
+        self.assertEqual(data["lang"], "ko")
+        self.assertEqual(data["tz"], "Asia/Seoul")
+        self.assertEqual([a["email"] for a in data["accounts"]], ["alice@gmail.com", "bob@gmail.com"])
+        alice, bob = data["accounts"]
+        self.assertEqual(alice["status"], "ok")
+        self.assertEqual(bob["status"], "exhausted")
+        # Burn rate computed for alice's gemini-5h (0.90 -> 0.72 in ~1h = -18%/h)
+        g5 = alice["groups"][0]["buckets"][0]
+        self.assertEqual(g5["rate"], "-18%/h")
+        self.assertEqual(len(g5["history"]), 2)
+        # Upcoming resets sorted soonest first (2h before 4d)
+        self.assertEqual(data["upcoming_resets"][0]["email"], "alice@gmail.com")
+        self.assertEqual(data["upcoming_resets"][0]["window"], "5h")
+
+    def test_refresh_endpoint_and_cooldown(self):
+        code, _, body = self.req("/api/refresh", method="POST")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body), {"ok": True, "rc": 0})
+        self.assertEqual(self.refresh_calls, 1)
+
+        # Second immediate call hits cooldown 429
+        code2, _, body2 = self.req("/api/refresh", method="POST")
+        self.assertEqual(code2, 429)
+        self.assertGreater(json.loads(body2)["retry_after"], 0)
+        self.assertEqual(self.refresh_calls, 1)
+
+    def test_optional_basic_auth(self):
+        with open(bot.ENV_FILE, "a") as f:
+            f.write("WEB_BASIC_AUTH=admin:s3cr3t\n")
+        # /healthz remains accessible
+        self.assertEqual(self.req("/healthz")[0], 200)
+        # /api/usage requires auth
+        code, hdrs, _ = self.req("/api/usage")
+        self.assertEqual(code, 401)
+        self.assertIn("Basic", hdrs.get("WWW-Authenticate", ""))
+        # Wrong password rejected
+        bad = base64.b64encode(b"admin:wrong").decode()
+        self.assertEqual(self.req("/api/usage", headers={"Authorization": "Basic " + bad})[0], 401)
+        # Valid credentials accepted
+        good = base64.b64encode(b"admin:s3cr3t").decode()
+        self.assertEqual(self.req("/api/usage", headers={"Authorization": "Basic " + good})[0], 200)
+
+    def test_static_spa_serving_and_traversal_blocked(self):
+        dist = os.path.join(self.tmp.name, "web-dist")
+        assets = os.path.join(dist, "assets")
+        os.makedirs(assets)
+        with open(os.path.join(dist, "index.html"), "w") as f:
+            f.write("<!doctype html><title>AGY Usage SPA</title><div id=root></div>")
+        with open(os.path.join(assets, "app.js"), "w") as f:
+            f.write("console.log('ok');")
+
+        orig_dir = web.STATIC_DIR_OVERRIDE
+        web.STATIC_DIR_OVERRIDE = dist
+        self.addCleanup(setattr, web, "STATIC_DIR_OVERRIDE", orig_dir)
+
+        code, _, body = self.req("/")
+        self.assertEqual(code, 200)
+        self.assertIn("AGY Usage SPA", body)
+
+        code_js, hdrs_js, body_js = self.req("/assets/app.js")
+        self.assertEqual(code_js, 200)
+        self.assertIn("console.log", body_js)
+        self.assertIn("immutable", hdrs_js.get("Cache-Control", ""))
+
+        # Path traversal attempt must not escape dist
+        code_trav, _, body_trav = self.req("/assets/../../config.env")
+        self.assertNotIn("SECRET_TOKEN", body_trav)
+        self.assertIn(code_trav, (403, 404))
+
+    def test_non_ascii_basic_auth_and_csrf_post_guard(self):
+        with open(bot.ENV_FILE, "a") as f:
+            f.write("WEB_BASIC_AUTH=관리자:비밀번호123\n")
+        good = base64.b64encode("관리자:비밀번호123".encode("utf-8")).decode("ascii")
+        self.assertEqual(self.req("/api/usage", headers={"Authorization": "Basic " + good})[0], 200)
+        # Cross-site POST rejected even with valid auth
+        code_csrf, _, _ = self.req(
+            "/api/refresh",
+            method="POST",
+            headers={"Authorization": "Basic " + good, "Sec-Fetch-Site": "cross-site"},
+        )
+        self.assertEqual(code_csrf, 403)
+        self.assertEqual(self.refresh_calls, 0)
+
+    def test_pending_null_remaining_rate_numeric_and_uncapped_resets(self):
+        now = dt.datetime.now(UTC)
+        now_ts = int(now.timestamp())
+        accounts = {
+            "newbie@gmail.com": {"email": "newbie@gmail.com", "last_seen": 0, "buckets": {}, "history": {}},
+            "corrupt@gmail.com": {
+                "email": "corrupt@gmail.com",
+                "last_seen": now_ts,
+                "buckets": {
+                    "gemini-weekly": {"window": "weekly", "remaining": None, "reset": None, "disabled": False}
+                },
+                "history": {},
+            },
+        }
+        for i in range(15):
+            rt = (now + dt.timedelta(days=1, hours=i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            accounts["u%02d@gmail.com" % i] = {
+                "email": "u%02d@gmail.com" % i,
+                "last_seen": now_ts,
+                "buckets": {
+                    "gemini-weekly": {"window": "weekly", "remaining": 0.5, "reset": rt, "disabled": False}
+                },
+                "history": {},
+            }
+        bot.save_state(bot.STATE_FILE, {"version": 2, "accounts": accounts})
+        code, _, body = self.req("/api/usage")
+        self.assertEqual(code, 200)
+        data = json.loads(body)
+        self.assertEqual(data["tz_iana"], "Asia/Seoul")
+        self.assertEqual(data["tz_offset_min"], 540)
+        # All 15 upcoming resets returned (no [:12] truncation)
+        self.assertEqual(len(data["upcoming_resets"]), 15)
+        by_email = {a["email"]: a for a in data["accounts"]}
+        self.assertEqual(by_email["newbie@gmail.com"]["status"], "pending")
+        self.assertEqual(by_email["corrupt@gmail.com"]["groups"][0]["buckets"][0]["pct"], 0)
+
+    def test_refresh_error_skips_cooldown(self):
+        def failing_runner():
+            raise OSError("boom")
+
+        code, body = web.trigger_refresh(runner=failing_runner)
+        self.assertEqual(code, 500)
+        self.assertFalse(body["ok"])
+        # Transient OSError must not lock out immediate retry
+        code2, body2 = web.trigger_refresh(runner=lambda: 0)
+        self.assertEqual(code2, 200)
+        self.assertTrue(body2["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

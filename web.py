@@ -1,0 +1,969 @@
+#!/usr/bin/env python3
+"""agy-usage-bot web dashboard: zero-dependency local/LAN status UI & JSON API.
+
+Reads /var/lib/agy-usage-bot/state.json (and account list) without extra agy calls
+on page load. Supports manual refresh (POST /api/refresh with 60s cooldown).
+
+Config (in config.env or environment):
+    WEB_HOST         bind address (default 127.0.0.1; use 0.0.0.0 for LAN)
+    WEB_PORT         listen port (default 8787)
+    WEB_BASIC_AUTH   optional "user:password" for HTTP Basic Auth
+"""
+import argparse
+import base64
+import datetime as dt
+import hmac
+import json
+import mimetypes
+import os
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import bot  # noqa: E402
+
+REFRESH_COOLDOWN_SECS = 60
+STATIC_DIR_OVERRIDE = os.environ.get("WEB_STATIC_DIR", "")
+
+_refresh_lock = threading.Lock()
+_refresh_state = {"running": False, "last_ts": 0.0}
+_settings_lock = threading.Lock()
+_settings_cache = {"key": None, "value": None}
+
+
+def _describe_tz(tz_obj, now=None):
+    """Return (tz_label, tz_iana_or_none, tz_offset_min) from an actually resolved tzinfo."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    iana = getattr(tz_obj, "key", None)
+    off = tz_obj.utcoffset(now)
+    off_min = int(off.total_seconds() // 60) if off is not None else 0
+    if iana:
+        return str(iana), str(iana), off_min
+    if off_min == 0:
+        return "UTC", "UTC", 0
+    sign = "+" if off_min >= 0 else "-"
+    a = abs(off_min)
+    h, m = divmod(a, 60)
+    label = "UTC%s%d:%02d" % (sign, h, m) if m else "UTC%s%d" % (sign, h)
+    return label, None, off_min
+
+
+def load_web_settings():
+    """Reload env config (language, TZ, host/port/auth) safely with mtime caching."""
+    path = bot.resolve_env_file()
+    try:
+        st = os.stat(path)
+        file_sig = (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        file_sig = (path, None, None)
+    env_sig = tuple(
+        os.environ.get(k, "")
+        for k in ("BOT_LANG", "TZ", "TZ_OFFSET", "WEB_HOST", "WEB_PORT", "WEB_BASIC_AUTH")
+    )
+    cache_key = (file_sig, env_sig)
+
+    with _settings_lock:
+        if _settings_cache["key"] == cache_key and _settings_cache["value"] is not None:
+            return _settings_cache["value"]
+
+    cfg = bot.load_env(path, quiet=True)
+
+    def get(key, default=""):
+        val = cfg.get(key)
+        if val is not None and val != "":
+            return val
+        return os.environ.get(key, default)
+
+    lang = get("BOT_LANG", "en").strip().lower()
+    lang = lang if lang in bot.STRINGS else "en"
+    resolved_tz = bot.resolve_timezone(
+        get("TZ", "").strip() or None,
+        get("TZ_OFFSET", "").strip() or None,
+    )
+    host = get("WEB_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    try:
+        port = int(get("WEB_PORT", "8787"))
+    except ValueError:
+        port = 8787
+    basic_auth = get("WEB_BASIC_AUTH", "").strip()
+    tz_label, tz_iana, tz_offset_min = _describe_tz(resolved_tz)
+    result = {
+        "host": host,
+        "port": port,
+        "basic_auth": basic_auth,
+        "lang": lang,
+        "tz_obj": resolved_tz,
+        "tz_label": tz_label,
+        "tz_iana": tz_iana,
+        "tz_offset_min": tz_offset_min,
+    }
+    with _settings_lock:
+        bot._runtime["lang"] = lang
+        bot._runtime["tz"] = resolved_tz
+        if basic_auth and basic_auth not in bot._secrets:
+            bot._secrets.append(basic_auth)
+        _settings_cache["key"] = cache_key
+        _settings_cache["value"] = result
+    return result
+
+
+def _parse_rate_per_hour(rate_str):
+    """Extract numeric burn rate in percentage points per hour (positive float) from rate string."""
+    if not rate_str:
+        return None
+    s = rate_str.strip()
+    try:
+        if s.endswith("%/h"):
+            val = abs(float(s[:-3]))
+            return round(val, 2) if val > 0 else None
+        if s.endswith("%/d"):
+            val = abs(float(s[:-3])) / 24.0
+            return round(val, 3) if val > 0 else None
+    except ValueError:
+        return None
+    return None
+
+
+def _group_from_bid(bid, label_text):
+    low = (bid + " " + (label_text or "")).lower()
+    if "gemini" in low:
+        return "Gemini"
+    if "3p" in low or "claude" in low or "gpt" in low:
+        return "Claude·GPT"
+    if "/" in bid:
+        return bot.short_group(bid.split("/", 1)[0])
+    return label_text or bid
+
+
+def build_usage_payload(now=None):
+    """Build sanitized JSON snapshot from state.json for the web UI."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    settings = load_web_settings()
+    state = bot.load_state(bot.STATE_FILE)
+
+    if state.get("version") == 2 and isinstance(state.get("accounts"), dict):
+        raw_accounts = [(email, acc) for email, acc in sorted(state["accounts"].items())]
+    elif state.get("buckets"):
+        raw_accounts = [("default", state)]
+    else:
+        raw_accounts = []
+
+    accounts_out = []
+    upcoming = []
+
+    for email, acc in raw_accounts:
+        buckets_map = acc.get("buckets", {})
+        history_map = acc.get("history", {})
+        by_group = {}
+
+        for bid, info in sorted(buckets_map.items()):
+            if not isinstance(info, dict):
+                continue
+            try:
+                w = bot.infer_window(bid, info)
+                gname = _group_from_bid(bid, info.get("label", ""))
+                raw_rem = info.get("remaining")
+                rem = float(raw_rem) if raw_rem is not None else 0.0
+                rem = max(0.0, min(1.0, rem))
+                dis = bool(info.get("disabled", False))
+                rt = bot.parse_time(info.get("reset"))
+            except (TypeError, ValueError):
+                continue
+            b_obj = {
+                "id": bid,
+                "window": w,
+                "remaining": rem,
+                "disabled": dis,
+                "reset": rt,
+            }
+            rate = bot.calc_burn_rate(b_obj, acc, now)
+            rate_pct_per_hour = _parse_rate_per_hour(rate)
+            hist_pts = []
+            for entry in history_map.get(bid, []):
+                if isinstance(entry, list) and len(entry) >= 2:
+                    try:
+                        hist_pts.append([int(entry[0]), round(float(entry[1]) * 100, 1)])
+                    except (TypeError, ValueError):
+                        continue
+
+            reset_iso = rt.strftime("%Y-%m-%dT%H:%M:%SZ") if rt else None
+            reset_ts = int(rt.timestamp()) if rt else None
+            reset_local = bot.fmt_reset(rt, now, with_delta=False) if rt else None
+            bucket_out = {
+                "id": bid,
+                "window": w,
+                "label": bot.window_label(w, bid),
+                "remaining": round(rem, 4),
+                "pct": round(rem * 100),
+                "disabled": dis,
+                "reset": reset_iso,
+                "reset_ts": reset_ts,
+                "reset_local": reset_local,
+                "rate": rate,
+                "rate_pct_per_hour": rate_pct_per_hour,
+                "history": hist_pts,
+            }
+            by_group.setdefault(gname, []).append(bucket_out)
+
+            if rt and not dis and (rt - now).total_seconds() > 0:
+                if w == "weekly" or rem < 0.99:
+                    upcoming.append({
+                        "email": email,
+                        "group": gname,
+                        "window": w,
+                        "label": "%s %s" % (gname, bot.window_label(w, bid)),
+                        "pct": round(rem * 100),
+                        "reset": reset_iso,
+                        "reset_ts": reset_ts,
+                        "reset_local": reset_local,
+                        "secs_left": int((rt - now).total_seconds()),
+                    })
+
+        groups_out = []
+        group_order = {"Gemini": 0, "Claude·GPT": 1}
+        for gname in sorted(by_group.keys(), key=lambda x: (group_order.get(x, 99), x)):
+            blist = sorted(by_group[gname], key=lambda x: 0 if x["window"] == "5h" else 1)
+            groups_out.append({"name": gname, "buckets": blist})
+
+        fail_streak = int(acc.get("fail_streak", 0) or 0)
+        weekly_buckets = [b for g in groups_out for b in g["buckets"] if b["window"] == "weekly"]
+        if fail_streak >= bot.FAIL_STREAK_ALERT:
+            status = "error"
+        elif not groups_out:
+            status = "pending"
+        elif weekly_buckets and all(b["remaining"] < bot.WEEKLY_EXHAUSTED for b in weekly_buckets):
+            status = "exhausted"
+        elif any(not b["disabled"] and b["remaining"] < 0.20 for g in groups_out for b in g["buckets"]):
+            status = "low"
+        else:
+            status = "ok"
+
+        accounts_out.append({
+            "email": email,
+            "status": status,
+            "fail_streak": fail_streak,
+            "last_seen": int(acc.get("last_seen", 0) or 0),
+            "last_post": int(acc.get("last_post", 0) or 0),
+            "groups": groups_out,
+        })
+
+    upcoming.sort(key=lambda x: x["reset_ts"])
+    with _refresh_lock:
+        running = _refresh_state["running"]
+        elapsed = time.time() - _refresh_state["last_ts"]
+        cooldown_left = max(0, int(REFRESH_COOLDOWN_SECS - elapsed)) if _refresh_state["last_ts"] else 0
+
+    tz_label, tz_iana, tz_offset_min = _describe_tz(settings["tz_obj"], now)
+    return {
+        "generated_at": int(now.timestamp()),
+        "lang": settings["lang"],
+        "tz": tz_label,
+        "tz_iana": tz_iana,
+        "tz_offset_min": tz_offset_min,
+        "refreshing": running,
+        "refresh_cooldown_left": cooldown_left,
+        "accounts": accounts_out,
+        "upcoming_resets": upcoming,
+    }
+
+
+def trigger_refresh(runner=None):
+    """Run `bot.py --poll-accounts` with lock + cooldown. Returns (status_code, dict)."""
+    with _refresh_lock:
+        if _refresh_state["running"]:
+            return 409, {"ok": False, "error": "refresh already in progress"}
+        now_t = time.time()
+        elapsed = now_t - _refresh_state["last_ts"]
+        if _refresh_state["last_ts"] and elapsed < REFRESH_COOLDOWN_SECS:
+            left = max(1, int(REFRESH_COOLDOWN_SECS - elapsed))
+            return 429, {"ok": False, "error": "cooldown", "retry_after": left}
+        _refresh_state["running"] = True
+
+    completed = False
+    try:
+        if runner is not None:
+            rc = int(runner())
+        else:
+            poll_sh = os.path.join(HERE, "poll.sh")
+            cmd = [poll_sh] if os.path.isfile(poll_sh) and os.access(poll_sh, os.X_OK) else [
+                sys.executable, os.path.join(HERE, "bot.py"), "--poll-accounts",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            rc = proc.returncode
+            if rc != 0 and proc.stderr:
+                err_tail = proc.stderr.strip().splitlines()[-1][:240]
+                sys.stderr.write("agy-usage-web: refresh exited rc=%d: %s\n" % (rc, err_tail))
+        completed = True
+        return 200, {"ok": rc == 0, "rc": rc}
+    except subprocess.TimeoutExpired:
+        sys.stderr.write("agy-usage-web: refresh timed out after 180s\n")
+        return 504, {"ok": False, "error": "poll timed out"}
+    except OSError as e:
+        sys.stderr.write("agy-usage-web: refresh failed: %s\n" % e)
+        return 500, {"ok": False, "error": str(e)}
+    finally:
+        with _refresh_lock:
+            _refresh_state["running"] = False
+            if completed:
+                _refresh_state["last_ts"] = time.time()
+
+
+HTML_PAGE = r"""<!doctype html>
+<html lang="en" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Antigravity Quota</title>
+<style>
+:root {
+  --bg: #0b0e14;
+  --surface: #121722;
+  --surface2: #182030;
+  --border: #243044;
+  --text: #e6edf7;
+  --muted: #8b9bb4;
+  --green: #34d399;
+  --amber: #fbbf24;
+  --red: #f87171;
+  --blue: #60a5fa;
+  --accent: #818cf8;
+  --shadow: 0 8px 28px rgba(0, 0, 0, .35);
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="auto"] {
+    --bg: #f5f7fb;
+    --surface: #ffffff;
+    --surface2: #f0f4fa;
+    --border: #dbe3ef;
+    --text: #0f172a;
+    --muted: #64748b;
+    --green: #059669;
+    --amber: #d97706;
+    --red: #dc2626;
+    --blue: #2563eb;
+    --accent: #4f46e5;
+    --shadow: 0 4px 16px rgba(15, 23, 42, .06);
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 1120px; margin: 0 auto; padding: 24px 18px 48px; }
+header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 14px; margin-bottom: 22px;
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.logo {
+  width: 34px; height: 34px; border-radius: 9px;
+  background: linear-gradient(135deg, var(--accent), var(--blue));
+  display: grid; place-items: center; font-weight: 800; font-size: 14px; color: #fff;
+}
+h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
+.subtitle { font-size: 12px; color: var(--muted); }
+.controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.meta-pill {
+  font-size: 12px; color: var(--muted); background: var(--surface);
+  border: 1px solid var(--border); padding: 6px 11px; border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+button {
+  cursor: pointer; border: 1px solid var(--border); background: var(--surface);
+  color: var(--text); font-size: 13px; font-weight: 600; padding: 7px 14px;
+  border-radius: 9px; transition: background .15s, border-color .15s, opacity .15s;
+}
+button:hover:not(:disabled) { background: var(--surface2); border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.summary {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px; margin-bottom: 22px;
+}
+.stat {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 13px; padding: 14px 16px; box-shadow: var(--shadow);
+}
+.stat-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.stat-val { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stat-sub { font-size: 12px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+  gap: 16px; margin-bottom: 24px;
+}
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 16px; padding: 18px; box-shadow: var(--shadow);
+  display: flex; flex-direction: column; gap: 14px;
+}
+.card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  border-bottom: 1px solid var(--border); padding-bottom: 12px;
+}
+.email { font-weight: 700; font-size: 15px; word-break: break-all; }
+.seen { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.badge {
+  font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+  white-space: nowrap; flex-shrink: 0;
+}
+.b-ok { background: rgba(52,211,153,.14); color: var(--green); }
+.b-low { background: rgba(251,191,36,.15); color: var(--amber); }
+.b-exhausted, .b-error { background: rgba(248,113,113,.15); color: var(--red); }
+.group {
+  background: var(--surface2); border: 1px solid var(--border);
+  border-radius: 12px; padding: 12px 13px;
+}
+.group-name {
+  font-size: 12px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: .04em; color: var(--muted); margin-bottom: 10px;
+}
+.bucket { margin-bottom: 11px; }
+.bucket:last-child { margin-bottom: 0; }
+.bucket-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  font-size: 13px; margin-bottom: 5px;
+}
+.bucket-left { display: flex; align-items: center; gap: 7px; }
+.b-label { font-weight: 600; }
+.b-pct { font-weight: 700; font-variant-numeric: tabular-nums; }
+.rate-pill {
+  font-size: 11px; padding: 1px 6px; border-radius: 6px;
+  background: rgba(248,113,113,.14); color: var(--red);
+  font-variant-numeric: tabular-nums;
+}
+.b-reset { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.bar-track {
+  height: 7px; border-radius: 999px; background: rgba(148,163,184,.16); overflow: hidden;
+}
+.bar-fill { height: 100%; border-radius: 999px; transition: width .35s ease; }
+.c-green { background: var(--green); }
+.c-amber { background: var(--amber); }
+.c-red { background: var(--red); }
+.c-muted { background: var(--muted); opacity: .4; }
+.spark-wrap { margin-top: 6px; display: flex; align-items: center; gap: 8px; }
+.spark { width: 100%; height: 26px; display: block; }
+.disabled-note { font-size: 12px; color: var(--muted); font-style: italic; }
+.section-title {
+  font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--muted); margin: 0 0 10px;
+}
+.timeline {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 14px; overflow: hidden; box-shadow: var(--shadow);
+}
+.tl-row {
+  display: grid; grid-template-columns: minmax(140px, 1.3fr) minmax(110px, 1fr) 64px minmax(130px, 1fr);
+  gap: 10px; align-items: center; padding: 11px 16px; font-size: 13px;
+  border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums;
+}
+.tl-row:last-child { border-bottom: none; }
+.tl-soon { background: rgba(129, 140, 248, .08); }
+.tl-email { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-right { text-align: right; color: var(--muted); }
+.empty {
+  padding: 28px; text-align: center; color: var(--muted); font-size: 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+}
+.toast {
+  position: fixed; bottom: 18px; right: 18px; background: var(--surface2);
+  border: 1px solid var(--border); color: var(--text); padding: 10px 14px;
+  border-radius: 10px; font-size: 13px; box-shadow: var(--shadow);
+  opacity: 0; pointer-events: none; transition: opacity .2s;
+}
+.toast.show { opacity: 1; }
+@media (max-width: 640px) {
+  .tl-row { grid-template-columns: 1fr auto; }
+  .tl-hide-sm { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">AGY</div>
+      <div>
+        <h1 id="title">AGY Usage</h1>
+        <div class="subtitle" id="tzInfo">Loading...</div>
+      </div>
+    </div>
+    <div class="controls">
+      <span class="meta-pill" id="updatedPill">—</span>
+      <button id="refreshBtn" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <section class="summary" id="summary"></section>
+  <section class="grid" id="cards"></section>
+
+  <h2 class="section-title" id="tlTitle">Upcoming Resets</h2>
+  <section class="timeline" id="timeline"></section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const I18N = {
+  en: {
+    title: "AGY Quota Dashboard",
+    refresh: "Refresh Now",
+    refreshing: "Polling...",
+    updated: "Updated",
+    accounts: "Accounts",
+    usable: "Usable Now",
+    nextReset: "Next Reset",
+    upcoming: "Upcoming Resets",
+    noAccounts: "No usage data yet. Waiting for the first poll.",
+    noResets: "No upcoming resets scheduled.",
+    ok: "Available",
+    low: "Low",
+    exhausted: "Weekly 0%",
+    error: "Fetch Error",
+    disabled5h: "5h disabled (weekly exhausted)",
+    disabled: "disabled",
+    untouched: "Full (idle)",
+    justNow: "just now",
+    ago: (s) => `${s} ago`,
+    refreshedOk: "Polled all accounts.",
+    cooldown: (s) => `Wait ${s}s before polling again.`,
+    refreshFail: "Refresh failed. Check server logs.",
+    soon: "soon",
+  },
+  ko: {
+    title: "AGY 사용량 대시보드",
+    refresh: "지금 조회",
+    refreshing: "조회 중...",
+    updated: "갱신",
+    accounts: "등록 계정",
+    usable: "사용 가능",
+    nextReset: "다음 리셋",
+    upcoming: "다음 리셋 일정",
+    noAccounts: "아직 수집된 사용량 데이터가 없습니다.",
+    noResets: "예정된 리셋 일정이 없습니다.",
+    ok: "사용 가능",
+    low: "부족 주의",
+    exhausted: "주간 소진",
+    error: "조회 오류",
+    disabled5h: "5h 비활성 (주간 소진)",
+    disabled: "비활성",
+    untouched: "미사용 (100%)",
+    justNow: "방금",
+    ago: (s) => `${s} 전`,
+    refreshedOk: "전체 계정 조회 완료",
+    cooldown: (s) => `${s}초 후 다시 조회할 수 있습니다.`,
+    refreshFail: "조회 실패 (서버 로그 확인)",
+    soon: "곧",
+  },
+};
+
+let lastData = null;
+let T = I18N.en;
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = String(text);
+  return n;
+}
+
+function fmtDelta(secs) {
+  secs = Math.floor(secs);
+  if (secs <= 0) return T.soon;
+  const d = Math.floor(secs / 86400);
+  const h = Math.floor((secs % 86400) / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+  if (m > 0) return `${m}m ${String(s).padStart(2, "0")}s`;
+  return `${s}s`;
+}
+
+function fmtAgo(ts) {
+  if (!ts) return "—";
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  if (diff < 15) return T.justNow;
+  if (diff < 3600) return T.ago(`${Math.floor(diff / 60)}m`);
+  if (diff < 86400) return T.ago(`${Math.floor(diff / 3600)}h`);
+  return T.ago(`${Math.floor(diff / 86400)}d`);
+}
+
+function barColor(pct) {
+  if (pct >= 50) return "c-green";
+  if (pct >= 20) return "c-amber";
+  return "c-red";
+}
+
+function buildSparkline(pts, pct) {
+  if (!pts || pts.length < 2) return null;
+  const W = 240, H = 26, PAD = 2;
+  const minT = pts[0][0], maxT = pts[pts.length - 1][0];
+  const spanT = Math.max(1, maxT - minT);
+  const coords = pts.map(([t, v]) => {
+    const x = PAD + ((t - minT) / spanT) * (W - PAD * 2);
+    const y = H - PAD - (Math.max(0, Math.min(100, v)) / 100) * (H - PAD * 2);
+    return [x.toFixed(1), y.toFixed(1)];
+  });
+  const line = coords.map((c, i) => `${i === 0 ? "M" : "L"}${c[0]},${c[1]}`).join(" ");
+  const area = `${line} L${coords[coords.length - 1][0]},${H - PAD} L${coords[0][0]},${H - PAD} Z`;
+  const stroke = pct >= 50 ? "var(--green)" : pct >= 20 ? "var(--amber)" : "var(--red)";
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.classList.add("spark");
+  const pArea = document.createElementNS(svgNS, "path");
+  pArea.setAttribute("d", area);
+  pArea.setAttribute("fill", stroke);
+  pArea.setAttribute("fill-opacity", "0.14");
+  const pLine = document.createElementNS(svgNS, "path");
+  pLine.setAttribute("d", line);
+  pLine.setAttribute("fill", "none");
+  pLine.setAttribute("stroke", stroke);
+  pLine.setAttribute("stroke-width", "1.6");
+  pLine.setAttribute("stroke-linecap", "round");
+  svg.appendChild(pArea);
+  svg.appendChild(pLine);
+  return svg;
+}
+
+function showToast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(showToast._id);
+  showToast._id = setTimeout(() => t.classList.remove("show"), 3200);
+}
+
+function render(data) {
+  lastData = data;
+  T = I18N[data.lang] || I18N.en;
+  document.documentElement.lang = data.lang || "en";
+  document.getElementById("title").textContent = T.title;
+  document.getElementById("tlTitle").textContent = T.upcoming;
+  document.getElementById("tzInfo").textContent = `TZ: ${data.tz}`;
+
+  const btn = document.getElementById("refreshBtn");
+  btn.disabled = data.refreshing || data.refresh_cooldown_left > 0;
+  btn.textContent = data.refreshing
+    ? T.refreshing
+    : (data.refresh_cooldown_left > 0 ? `${T.refresh} (${data.refresh_cooldown_left}s)` : T.refresh);
+
+  const newestSeen = Math.max(0, ...data.accounts.map(a => a.last_seen || 0));
+  document.getElementById("updatedPill").textContent = `${T.updated}: ${fmtAgo(newestSeen)}`;
+
+  // Summary stats
+  const summary = document.getElementById("summary");
+  summary.innerHTML = "";
+  const totalAcc = data.accounts.length;
+  const usableAcc = data.accounts.filter(a => a.status === "ok" || a.status === "low").length;
+  const nextR = data.upcoming_resets[0] || null;
+
+  const s1 = el("div", "stat");
+  s1.append(el("div", "stat-label", T.accounts), el("div", "stat-val", totalAcc));
+  const s2 = el("div", "stat");
+  s2.append(el("div", "stat-label", T.usable), el("div", "stat-val", `${usableAcc} / ${totalAcc}`));
+  const s3 = el("div", "stat");
+  s3.append(
+    el("div", "stat-label", T.nextReset),
+    el("div", "stat-val", nextR ? fmtDelta(nextR.reset_ts - Date.now() / 1000) : "—"),
+    el("div", "stat-sub", nextR ? `${nextR.email} · ${nextR.label}` : "")
+  );
+  if (nextR) s3.children[1].dataset.countdown = String(nextR.reset_ts);
+  summary.append(s1, s2, s3);
+
+  // Account cards
+  const cards = document.getElementById("cards");
+  cards.innerHTML = "";
+  if (!data.accounts.length) {
+    cards.append(el("div", "empty", T.noAccounts));
+  }
+  for (const acc of data.accounts) {
+    const card = el("article", "card");
+    const head = el("div", "card-head");
+    const left = el("div");
+    left.append(el("div", "email", acc.email), el("div", "seen", `${T.updated} ${fmtAgo(acc.last_seen)}`));
+    const badge = el("span", `badge b-${acc.status}`, T[acc.status] || acc.status);
+    head.append(left, badge);
+    card.append(head);
+
+    for (const g of acc.groups) {
+      const box = el("div", "group");
+      box.append(el("div", "group-name", g.name));
+      for (const b of g.buckets) {
+        const bDiv = el("div", "bucket");
+        if (b.disabled) {
+          bDiv.append(el("div", "disabled-note", b.window === "5h" ? T.disabled5h : `${b.label}: ${T.disabled}`));
+          box.append(bDiv);
+          continue;
+        }
+        const row = el("div", "bucket-row");
+        const l = el("div", "bucket-left");
+        l.append(el("span", "b-label", b.label), el("span", "b-pct", `${b.pct}%`));
+        if (b.rate) l.append(el("span", "rate-pill", b.rate));
+        const r = el("div", "b-reset");
+        if (b.reset_ts) {
+          const cd = el("span", "", fmtDelta(b.reset_ts - Date.now() / 1000));
+          cd.dataset.countdown = String(b.reset_ts);
+          r.append(el("span", "", `${b.reset_local} (`), cd, el("span", "", ")"));
+        } else {
+          r.textContent = T.untouched;
+        }
+        row.append(l, r);
+
+        const track = el("div", "bar-track");
+        const fill = el("div", `bar-fill ${barColor(b.pct)}`);
+        fill.style.width = `${Math.max(b.pct > 0 ? 2 : 0, b.pct)}%`;
+        track.append(fill);
+
+        bDiv.append(row, track);
+        const spark = buildSparkline(b.history, b.pct);
+        if (spark) {
+          const sw = el("div", "spark-wrap");
+          sw.append(spark);
+          bDiv.append(sw);
+        }
+        box.append(bDiv);
+      }
+      card.append(box);
+    }
+    cards.append(card);
+  }
+
+  // Upcoming resets timeline
+  const tl = document.getElementById("timeline");
+  tl.innerHTML = "";
+  if (!data.upcoming_resets.length) {
+    tl.append(el("div", "empty", T.noResets));
+  } else {
+    for (const item of data.upcoming_resets) {
+      const secs = item.reset_ts - Date.now() / 1000;
+      const row = el("div", `tl-row ${secs <= 3600 ? "tl-soon" : ""}`);
+      const cd = el("span", "", fmtDelta(secs));
+      cd.dataset.countdown = String(item.reset_ts);
+      const right = el("div", "tl-right");
+      right.append(el("span", "", `${item.reset_local} · `), cd);
+      row.append(
+        el("div", "tl-email", item.email),
+        el("div", "tl-hide-sm", item.label),
+        el("div", "tl-hide-sm", `${item.pct}%`),
+        right
+      );
+      tl.append(row);
+    }
+  }
+}
+
+function tickCountdowns() {
+  const nowSec = Date.now() / 1000;
+  document.querySelectorAll("[data-countdown]").forEach(node => {
+    const ts = Number(node.dataset.countdown);
+    if (ts) node.textContent = fmtDelta(ts - nowSec);
+  });
+  if (lastData && lastData.refresh_cooldown_left > 0) {
+    lastData.refresh_cooldown_left = Math.max(0, lastData.refresh_cooldown_left - 1);
+    const btn = document.getElementById("refreshBtn");
+    if (!lastData.refreshing) {
+      btn.disabled = lastData.refresh_cooldown_left > 0;
+      btn.textContent = lastData.refresh_cooldown_left > 0
+        ? `${T.refresh} (${lastData.refresh_cooldown_left}s)` : T.refresh;
+    }
+  }
+}
+
+async function fetchUsage() {
+  try {
+    const r = await fetch("/api/usage", { cache: "no-store" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    render(await r.json());
+  } catch (e) {
+    console.error("fetchUsage:", e);
+  }
+}
+
+document.getElementById("refreshBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("refreshBtn");
+  btn.disabled = true;
+  btn.textContent = T.refreshing;
+  try {
+    const r = await fetch("/api/refresh", { method: "POST" });
+    const body = await r.json().catch(() => ({}));
+    if (r.status === 429 && body.retry_after) {
+      showToast(T.cooldown(body.retry_after));
+    } else if (r.ok) {
+      showToast(T.refreshedOk);
+    } else {
+      showToast(T.refreshFail);
+    }
+  } catch {
+    showToast(T.refreshFail);
+  } finally {
+    await fetchUsage();
+  }
+});
+
+fetchUsage();
+setInterval(fetchUsage, 60000);
+setInterval(tickCountdowns, 1000);
+</script>
+</body>
+</html>
+"""
+
+
+def _check_basic_auth(header_val, expected):
+    if not expected:
+        return True
+    if not header_val or not header_val.startswith("Basic "):
+        return False
+    try:
+        decoded = base64.b64decode(header_val[6:].strip()).decode("utf-8")
+    except Exception:
+        return False
+    return hmac.compare_digest(decoded.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _check_same_origin_post(headers):
+    """Reject cross-site browser POSTs (CSRF) while allowing same-origin and non-browser clients."""
+    sfs = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sfs and sfs not in ("same-origin", "none"):
+        return False
+    origin = (headers.get("Origin") or "").strip()
+    host = (headers.get("Host") or "").strip()
+    if origin and host:
+        parsed = urlparse(origin)
+        if parsed.netloc.lower() != host.lower():
+            return False
+    return True
+
+
+def resolve_static_dir():
+    candidates = [STATIC_DIR_OVERRIDE, os.path.join(HERE, "web-dist"), os.path.join(HERE, "web", "dist")]
+    for c in candidates:
+        if c and os.path.isfile(os.path.join(c, "index.html")):
+            return os.path.realpath(c)
+    return None
+
+
+def make_handler(refresh_runner=None):
+    class Handler(BaseHTTPRequestHandler):
+        def _send(self, code, body, content_type, extra_headers=None, cache_control="no-store"):
+            data = body.encode("utf-8") if isinstance(body, str) else body
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", cache_control)
+            for k, v in (extra_headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def _serve_static(self, rel_path):
+            sdir = resolve_static_dir()
+            if not sdir:
+                return False
+            rel = rel_path.lstrip("/") or "index.html"
+            target = os.path.realpath(os.path.join(sdir, rel))
+            if not (target == sdir or target.startswith(sdir + os.sep)):
+                self._send(403, '{"error":"forbidden"}\n', "application/json; charset=utf-8")
+                return True
+            if not os.path.isfile(target):
+                return False
+            ctype, _ = mimetypes.guess_type(target)
+            if not ctype:
+                ctype = "application/octet-stream"
+            elif ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+                ctype += "; charset=utf-8"
+            cc = "public, max-age=31536000, immutable" if rel.startswith("assets/") else "no-cache"
+            with open(target, "rb") as f:
+                self._send(200, f.read(), ctype, cache_control=cc)
+            return True
+
+        def _require_auth(self):
+            settings = load_web_settings()
+            if _check_basic_auth(self.headers.get("Authorization"), settings["basic_auth"]):
+                return True
+            self._send(401, "Unauthorized\n", "text/plain; charset=utf-8",
+                       {"WWW-Authenticate": 'Basic realm="AGY Usage"'})
+            return False
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            if path == "/healthz":
+                return self._send(200, '{"ok":true}\n', "application/json; charset=utf-8")
+            if not self._require_auth():
+                return
+            if path == "/api/usage":
+                try:
+                    payload = build_usage_payload()
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+                    return self._send(500, '{"error":"internal error"}\n', "application/json; charset=utf-8")
+                return self._send(200, json.dumps(payload), "application/json; charset=utf-8")
+            if path == "/" or path == "/index.html":
+                if self._serve_static("index.html"):
+                    return
+                return self._send(200, HTML_PAGE, "text/html; charset=utf-8")
+            if self._serve_static(path):
+                return
+            self._send(404, '{"error":"not found"}\n', "application/json; charset=utf-8")
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            if not self._require_auth():
+                return
+            if not _check_same_origin_post(self.headers):
+                return self._send(403, '{"error":"cross-site request blocked"}\n', "application/json; charset=utf-8")
+            if path == "/api/refresh":
+                code, body = trigger_refresh(runner=refresh_runner)
+                return self._send(code, json.dumps(body), "application/json; charset=utf-8")
+            self._send(404, '{"error":"not found"}\n', "application/json; charset=utf-8")
+
+        def log_message(self, fmt, *args):
+            # Keep systemd journal concise
+            sys.stderr.write("agy-usage-web: %s %s\n" % (self.address_string(), fmt % args))
+
+    return Handler
+
+
+def create_server(host, port, refresh_runner=None):
+    class Server(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    return Server((host, port), make_handler(refresh_runner=refresh_runner))
+
+
+def main(argv=None):
+    settings = load_web_settings()
+    ap = argparse.ArgumentParser(description="AGY usage web dashboard")
+    ap.add_argument("--host", default=settings["host"], help="bind host (default from WEB_HOST or 127.0.0.1)")
+    ap.add_argument("--port", type=int, default=settings["port"], help="bind port (default from WEB_PORT or 8787)")
+    args = ap.parse_args(argv)
+    srv = create_server(args.host, args.port)
+    sys.stderr.write("agy-usage-web: listening on http://%s:%d\n" % (args.host, args.port))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

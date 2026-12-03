@@ -1,0 +1,1140 @@
+#!/usr/bin/env python3
+"""agy-usage-bot: multi-account Google Antigravity (`agy`) quota notifier.
+
+Posts quota updates to Telegram, Discord, and/or Slack. Dependency-free (Python 3.9+ stdlib).
+
+    bot.py --poll-accounts             # poll all accounts under AGY_ACCOUNTS_DIR
+    bot.py --poll-accounts --force     # poll all accounts and post combined snapshot
+    bot.py --poll-accounts --dry-run   # poll all accounts and print, send nothing
+    bot.py --check-reminders           # check state.json for <=1h reset alerts
+    agy usage --json | bot.py          # single-account stdin mode
+    bot.py --test                      # send a "bot online" test message
+
+Config (env file or environment variables; see .env.example):
+    AGY_BOT_ENV         env file path (default /etc/agy-usage-bot/config.env,
+                        falls back to /etc/agy-usage-bot/telegram.env)
+    AGY_BOT_STATE       state file path (default /var/lib/agy-usage-bot/state.json)
+    AGY_ACCOUNTS_DIR    isolated account homes (default /var/lib/agy-usage-bot/accounts)
+    AGY_BIN             path to agy binary (default /usr/local/bin/agy)
+    TELEGRAM_BOT_TOKEN  Telegram bot token (with TELEGRAM_CHAT_ID)
+    TELEGRAM_CHAT_ID    Telegram target chat/channel/group ID
+    DISCORD_WEBHOOK_URL Discord incoming webhook URL
+    SLACK_WEBHOOK_URL   Slack incoming webhook URL
+    BOT_LANG            message language: en (default) or ko
+    TZ                  IANA timezone (e.g. Asia/Seoul, America/New_York, UTC)
+    TZ_OFFSET           numeric UTC offset in hours (e.g. +9, -5) if TZ is unset
+    DAILY_HOUR          hour (0-23) in local TZ for daily summary (default 9)
+
+Posting policy:
+    * first run per account                        -> post
+    * a bucket drops below 20% / 10% / 5% left     -> post immediately (with hysteresis)
+    * a bucket resets (weekly always; 5h if <20%)  -> post immediately
+    * <= 1 hour before reset (weekly<95%, 5h<20%)  -> post once per reset
+    * first run after DAILY_HOUR each day          -> combined daily summary
+Exit codes: 0 ok, 1 notification failed, 2 bad/failed input, 3 config error.
+"""
+import argparse
+import datetime as dt
+import fcntl
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # Python 3.8 fallback
+    ZoneInfo = None
+
+DEFAULT_ENV_PATHS = (
+    "/etc/agy-usage-bot/config.env",
+    "/etc/agy-usage-bot/telegram.env",
+)
+ENV_FILE = os.environ.get("AGY_BOT_ENV", "")
+STATE_FILE = os.environ.get("AGY_BOT_STATE", "/var/lib/agy-usage-bot/state.json")
+ACCOUNTS_DIR = os.environ.get("AGY_ACCOUNTS_DIR", "/var/lib/agy-usage-bot/accounts")
+AGY_BIN = os.environ.get("AGY_BIN", "/usr/local/bin/agy")
+API_BASE = os.environ.get("TELEGRAM_API_BASE", "https://api.telegram.org").rstrip("/")
+
+DAILY_SLACK_SECS = 3 * 3600  # a recent full post already counts as the daily one
+ERROR_ALERT_SECS = 6 * 3600
+DEFAULT_DAILY_HOUR = 9
+THRESHOLDS = (0.20, 0.10, 0.05)  # level = number of thresholds we are below
+RESET_JUMP = 0.10
+WEEKLY_EXHAUSTED = 0.01  # weekly < 1% (rounds to 0%): suppress meaningless 5h bucket
+FIVEH_ALERT_MAX = 0.20  # only alert 5h reset / 1h-before-reset when 5h is actually low (<20%)
+REMIND_BEFORE_SECS = 3600  # alert once when <= 1h before reset
+REMIND_MIN_SECS = 120  # don't send a "1h before" reminder < 2m before reset
+REMIND_MAX_WEEKLY = 0.95  # skip virtually untouched weekly buckets
+FAIL_STREAK_ALERT = 2  # require consecutive failures before alerting transient errors
+RATE_MIN_SECS = 25 * 60  # need >= 25m elapsed to compute a stable burn rate
+RATE_WINDOW_5H = 2 * 3600
+RATE_WINDOW_WEEKLY = 24 * 3600
+HISTORY_MAX = 48  # up to 24h of 30-min samples per bucket
+MAX_STDIN_BYTES = 1024 * 1024
+AGY_TIMEOUT = 60
+SEND_ATTEMPTS = 4
+HTTP_TIMEOUT = 20
+
+TOKEN_REL = os.path.join(".gemini", "antigravity-cli", "antigravity-oauth-token")
+
+STRINGS = {
+    "en": {
+        "weekly": "Weekly",
+        "disabled": "disabled",
+        "soon": "soon",
+        "reset_word": "reset",
+        "remind_inline": "{label} resets in {delta}",
+        "remind_header": "Reset in 1h",
+        "remind_line": "{prefix}{label}: {when} (in {delta} · <b>{pct}%</b> left)",
+        "fetch_failed": "Fetch failed",
+        "fetch_hint": "(check agy login status on the host)",
+        "online": "✅ <b>AGY usage bot online</b>\n{when}",
+    },
+    "ko": {
+        "weekly": "주간",
+        "disabled": "비활성",
+        "soon": "곧",
+        "reset_word": "리셋",
+        "remind_inline": "{label} {delta} 후 리셋",
+        "remind_header": "리셋 1시간 전",
+        "remind_line": "{prefix}{label}: {when} ({delta} 후 · 잔여 <b>{pct}%</b>)",
+        "fetch_failed": "조회 실패",
+        "fetch_hint": "(서버의 agy 로그인 상태를 확인하세요)",
+        "online": "✅ <b>AGY usage bot online</b>\n{when}",
+    },
+}
+
+_secrets = []  # strings that must never be written to logs
+_runtime = {
+    "lang": "en",
+    "tz": dt.timezone.utc,
+    "daily_hour": DEFAULT_DAILY_HOUR,
+}
+
+
+def tr(key, **kwargs):
+    table = STRINGS.get(_runtime["lang"], STRINGS["en"])
+    val = table.get(key, STRINGS["en"][key])
+    return val.format(**kwargs) if kwargs else val
+
+
+def tz_now(now):
+    return now.astimezone(_runtime["tz"])
+
+
+def log(msg):
+    msg = str(msg)
+    for s in _secrets:
+        if s:
+            msg = msg.replace(s, "***")
+    print("agy-usage-bot: " + msg, file=sys.stderr)
+
+
+# ----------------------------------------------------------------- config
+def resolve_env_file():
+    if ENV_FILE:
+        return ENV_FILE
+    for p in DEFAULT_ENV_PATHS:
+        if os.path.exists(p):
+            return p
+    return DEFAULT_ENV_PATHS[0]
+
+
+def load_env(path, quiet=False):
+    cfg = {}
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                if k.startswith("export "):
+                    k = k[7:].strip()
+                cfg[k] = v.strip().strip("'\"")
+        if os.stat(path).st_mode & 0o077:
+            log("warning: %s is accessible by group/others, chmod 600 it" % path)
+    except OSError as e:
+        if not quiet:
+            log("cannot read env file %s: %s" % (path, e.strerror))
+    return cfg
+
+
+def resolve_timezone(tz_name=None, tz_offset=None):
+    if tz_name and ZoneInfo is not None:
+        try:
+            return ZoneInfo(tz_name)
+        except Exception:
+            log("warning: unknown TZ %r, falling back to TZ_OFFSET/UTC" % tz_name)
+    if tz_offset is not None and str(tz_offset).strip():
+        try:
+            hours = float(str(tz_offset).strip())
+            return dt.timezone(dt.timedelta(hours=hours))
+        except ValueError:
+            log("warning: invalid TZ_OFFSET %r, falling back to UTC" % tz_offset)
+    return dt.timezone.utc
+
+
+def get_config(quiet=False):
+    path = resolve_env_file()
+    cfg = load_env(path, quiet)
+
+    def get(key, default=""):
+        val = cfg.get(key)
+        if val is not None and val != "":
+            return val
+        return os.environ.get(key, default)
+
+    lang = get("BOT_LANG", "en").strip().lower()
+    _runtime["lang"] = lang if lang in STRINGS else "en"
+    _runtime["tz"] = resolve_timezone(get("TZ", "").strip() or None, get("TZ_OFFSET", "").strip() or None)
+    try:
+        hour = int(get("DAILY_HOUR", str(DEFAULT_DAILY_HOUR)))
+        _runtime["daily_hour"] = hour if 0 <= hour <= 23 else DEFAULT_DAILY_HOUR
+    except ValueError:
+        _runtime["daily_hour"] = DEFAULT_DAILY_HOUR
+
+    def _remember_secret(val):
+        if val and val not in _secrets:
+            _secrets.append(val)
+
+    notifiers = []
+    tg_token = get("TELEGRAM_BOT_TOKEN")
+    tg_chat = get("TELEGRAM_CHAT_ID")
+    if tg_token:
+        _remember_secret(tg_token)
+    if tg_token and tg_chat:
+        notifiers.append({"type": "telegram", "token": tg_token, "chat": tg_chat})
+
+    discord_url = get("DISCORD_WEBHOOK_URL")
+    if discord_url:
+        _remember_secret(discord_url)
+        notifiers.append({"type": "discord", "url": discord_url})
+
+    slack_url = get("SLACK_WEBHOOK_URL")
+    if slack_url:
+        _remember_secret(slack_url)
+        notifiers.append({"type": "slack", "url": slack_url})
+
+    if not notifiers:
+        if quiet:
+            return None
+        log("no notification channel configured (set TELEGRAM_BOT_TOKEN+TELEGRAM_CHAT_ID, "
+            "DISCORD_WEBHOOK_URL, or SLACK_WEBHOOK_URL in %s)" % path)
+        return None
+    return notifiers
+
+
+# --------------------------------------------------------------- accounts
+def read_account_email(account_dir):
+    """Read ONLY id_token_email from an account home; never expose token values."""
+    token_path = os.path.join(account_dir, TOKEN_REL)
+    try:
+        with open(token_path) as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            email = str(data.get("id_token_email") or "").strip().lower()
+            if email:
+                return email
+    except (OSError, ValueError):
+        pass
+    return os.path.basename(account_dir.rstrip(os.sep)).lower()
+
+
+def discover_accounts(accounts_dir=None):
+    """Return sorted list of {'id', 'email', 'dir', 'slug'} for all authenticated accounts."""
+    base = accounts_dir if accounts_dir is not None else ACCOUNTS_DIR
+    if not os.path.isdir(base):
+        return []
+    found = []
+    seen_emails = set()
+    for name in sorted(os.listdir(base)):
+        if name.startswith("."):
+            continue
+        full = os.path.join(base, name)
+        if not os.path.isdir(full):
+            continue
+        if not os.path.isfile(os.path.join(full, TOKEN_REL)):
+            continue
+        email = read_account_email(full)
+        key = email.lower()
+        if key in seen_emails:
+            log("warning: duplicate account directory for %s (%s), skipping" % (email, name))
+            continue
+        seen_emails.add(key)
+        found.append({"id": email, "email": email, "dir": full, "slug": name})
+    found.sort(key=lambda a: a["email"].lower())
+    return found
+
+
+def fetch_account_usage(account_dir):
+    """Run `agy --log-file /dev/null usage --json` in an isolated account home."""
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "GEMINI_HOME")
+    }
+    env["HOME"] = account_dir
+    env["XDG_CONFIG_HOME"] = os.path.join(account_dir, ".config")
+    env["AGY_ACP_FORCE_FILE_STORAGE"] = "1"
+    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+    try:
+        proc = subprocess.run(
+            [AGY_BIN, "--log-file", "/dev/null", "usage", "--json"],
+            capture_output=True, text=True, timeout=AGY_TIMEOUT, env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return "agy usage failed (timeout after %ds)" % AGY_TIMEOUT
+    except OSError as e:
+        return "agy usage failed (%s)" % (e.strerror or e)
+    err = (proc.stderr or "").strip()
+    if err:
+        log("agy stderr (%s): %s" % (os.path.basename(account_dir), err[:300].replace("\n", " ")))
+    out = proc.stdout or ""
+    if proc.returncode != 0 or not out.strip():
+        snippet = (out.strip() or err)[:200]
+        return "agy usage failed (exit %d) %s" % (proc.returncode, snippet)
+    return out
+
+
+# ---------------------------------------------------------------- parsing
+def parse_time(s):
+    if not s:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(str(s).replace("Z", "+00:00")).astimezone(dt.timezone.utc)
+        # Ignore Unix epoch (1970-01-01) / Go zero-time (0001-01-01) sent for untouched 100% buckets
+        return None if t.year < 2020 else t
+    except ValueError:
+        return None
+
+
+def parse_report(data):
+    """-> list of {"name", "buckets": [{id,name,window,remaining,reset,disabled}]}; raises ValueError."""
+    if not isinstance(data, dict):
+        raise ValueError("input is not a JSON object")
+    if str(data.get("status", "SUCCESS")).upper() != "SUCCESS":
+        raise ValueError("agy status=%s: %s" % (data.get("status"), str(data.get("response", ""))[:200]))
+    groups = []
+    try:
+        for g in data["command"]["data"]["groups"]:
+            buckets = []
+            for b in g.get("buckets", []):
+                disabled = bool(b.get("disabled", False))
+                raw_rem = b.get("remaining_fraction")
+                rem = 0.0 if raw_rem is None else float(raw_rem)
+                buckets.append({
+                    "id": b.get("id") or (g["name"] + "/" + str(b.get("window"))),
+                    "name": b.get("name", ""),
+                    "window": b.get("window", ""),
+                    "remaining": min(1.0, max(0.0, rem)),
+                    "reset": parse_time(b.get("reset_time")),
+                    "disabled": disabled,
+                })
+            groups.append({"name": g["name"], "buckets": buckets})
+    except (KeyError, TypeError):
+        groups = _parse_tsv(str(data.get("response", "")))
+    if not any(g["buckets"] for g in groups):
+        raise ValueError("no usage buckets found: %s" % str(data.get("response", ""))[:200])
+    # If weekly is effectively exhausted (<1%, rounds to 0%), 5h quota is unusable;
+    # suppress 5h so tiny API float drift (e.g. weekly 0.0034) cannot spam 5h alerts.
+    for g in groups:
+        weekly_empty = any(b["window"] == "weekly" and not b.get("disabled") and b["remaining"] < WEEKLY_EXHAUSTED
+                           for b in g["buckets"])
+        if weekly_empty:
+            for b in g["buckets"]:
+                if b["window"] == "5h":
+                    b["disabled"] = True
+    return groups
+
+
+def _parse_tsv(text):
+    """Fallback: 'group<TAB>label<TAB>NN%<TAB>reset' lines."""
+    by = {}
+    for line in text.splitlines():
+        p = line.split("\t")
+        if len(p) < 3:
+            continue
+        val = p[2].strip()
+        disabled = val.lower() == "disabled"
+        if disabled:
+            rem = 0.0
+        elif val.endswith("%"):
+            try:
+                rem = float(val[:-1]) / 100.0
+            except ValueError:
+                continue
+        else:
+            continue
+        window = "5h" if "five" in p[1].lower() or "5" in p[1] else "weekly" if "week" in p[1].lower() else p[1]
+        by.setdefault(p[0], []).append({
+            "id": "%s/%s" % (p[0], window), "name": p[1], "window": window,
+            "remaining": rem, "reset": parse_time(p[3]) if len(p) > 3 else None,
+            "disabled": disabled})
+    return [{"name": k, "buckets": v} for k, v in by.items()]
+
+
+# ---------------------------------------------------------------- policy
+def level(remaining):
+    return sum(1 for t in THRESHOLDS if remaining < t)
+
+
+def short_group(name):
+    low = name.lower()
+    if "gemini" in low:
+        return "Gemini"
+    if "claude" in low and "gpt" in low:
+        return "Claude·GPT"
+    return name
+
+
+def window_label(window, fallback=""):
+    if window == "5h":
+        return "5h"
+    if window == "weekly":
+        return tr("weekly")
+    return window or fallback
+
+
+def label(group, bucket):
+    return "%s %s" % (short_group(group["name"]), window_label(bucket["window"], bucket["name"]))
+
+
+def fallback_label(bid, stored=None):
+    std = {
+        "gemini-5h": "Gemini 5h",
+        "gemini-weekly": "Gemini %s" % tr("weekly"),
+        "3p-5h": "Claude·GPT 5h",
+        "3p-weekly": "Claude·GPT %s" % tr("weekly"),
+    }.get(bid)
+    return std or stored or bid
+
+
+def already_reminded(state, bid, reset_dt):
+    prev = parse_time(state.get("reminded", {}).get(bid))
+    return bool(prev and abs((prev - reset_dt).total_seconds()) < 600)
+
+
+def infer_window(bid, info=None):
+    if info and info.get("window"):
+        return info["window"]
+    return "5h" if ("5h" in bid or "five" in bid.lower()) else "weekly"
+
+
+def is_remind_due(remaining, disabled, reset_dt, state, bid, now, window=None):
+    if disabled or not reset_dt:
+        return False
+    w = window or infer_window(bid)
+    max_rem = FIVEH_ALERT_MAX if w == "5h" else REMIND_MAX_WEEKLY
+    if remaining >= max_rem:
+        return False
+    secs = (reset_dt - now).total_seconds()
+    return REMIND_MIN_SECS <= secs <= REMIND_BEFORE_SECS and not already_reminded(state, bid, reset_dt)
+
+
+def decide(groups, state, now, force=False, include_daily=True):
+    """-> list of (kind, text) reasons to post; empty = stay quiet."""
+    reasons = []
+    prev = state.get("buckets", {})
+    if force:
+        reasons.append(("force", "manual"))
+    if not state.get("last_post"):
+        reasons.append(("first", "first report"))
+    for g in groups:
+        for b in g["buckets"]:
+            if b.get("disabled"):
+                continue
+            if is_remind_due(b["remaining"], False, b["reset"], state, b["id"], now, window=b["window"]):
+                secs = (b["reset"] - now).total_seconds()
+                reasons.append(("remind", tr("remind_inline", label=label(g, b), delta=fmt_delta(secs))))
+            p = prev.get(b["id"])
+            if not isinstance(p, dict) or p.get("disabled"):
+                continue
+            rt_prev = parse_time(p.get("reset"))
+            prev_rem = float(p["remaining"]) if p.get("remaining") is not None else 0.0
+            lv = level(b["remaining"])
+            # Hysteresis: within the same reset cycle, don't re-alert a threshold already crossed.
+            prev_lv = p.get("max_level", p.get("level", 0)) if same_cycle(rt_prev, b["reset"]) else 0
+            if lv > prev_lv:
+                reasons.append(("low", "%s <%d%%" % (label(g, b), round(THRESHOLDS[lv - 1] * 100))))
+            jumped = b["remaining"] - prev_rem >= RESET_JUMP
+            rolled = (b["reset"] and rt_prev and b["reset"] > rt_prev + dt.timedelta(minutes=30)
+                      and b["remaining"] >= prev_rem + 0.05 and b["remaining"] >= 0.80)
+            # For 5h buckets, only announce a reset if the user was actually low/blocked (<20%).
+            if (jumped or rolled) and (b["window"] != "5h" or prev_rem < FIVEH_ALERT_MAX):
+                reasons.append(("reset", "%s %s" % (label(g, b), tr("reset_word"))))
+    if include_daily:
+        local = tz_now(now)
+        if (local.hour >= _runtime["daily_hour"] and state.get("last_daily") != local.strftime("%Y-%m-%d")
+                and now.timestamp() - state.get("last_post", 0) >= DAILY_SLACK_SECS):
+            reasons.append(("daily", "daily summary"))
+    return reasons
+
+
+def is_daily_due(root_state, now):
+    local = tz_now(now)
+    if local.hour < _runtime["daily_hour"]:
+        return False
+    if root_state.get("last_daily") == local.strftime("%Y-%m-%d"):
+        return False
+    # Only a recent full/combined post suppresses the daily summary (single-account events don't starve other accounts)
+    last_post = int(root_state.get("last_daily_post", 0) or 0)
+    return now.timestamp() - last_post >= DAILY_SLACK_SECS
+
+
+# ------------------------------------------------------------ formatting
+def fmt_delta(secs):
+    secs = int(max(0, secs))
+    if secs < 60:
+        return tr("soon")
+    d, rem = divmod(secs, 86400)
+    h, rem = divmod(rem, 3600)
+    m = rem // 60
+    if d:
+        return "%dd%dh" % (d, h)
+    if h:
+        return "%dh%02dm" % (h, m)
+    return "%dm" % m
+
+
+def fmt_reset(reset, now, with_delta=False):
+    if not reset:
+        return "?"
+    loc = tz_now(reset)
+    same_day = loc.date() == tz_now(now).date()
+    when = loc.strftime("%H:%M") if same_day else loc.strftime("%m/%d %H:%M")
+    if with_delta:
+        secs = (reset - now).total_seconds()
+        return "%s · %s" % (when, fmt_delta(secs)) if secs >= 60 else when
+    return when
+
+
+def same_cycle(reset_a, reset_b):
+    if reset_a and reset_b:
+        return abs((reset_a - reset_b).total_seconds()) < 600
+    return reset_a is None and reset_b is None
+
+
+def calc_burn_rate(bucket, state, now):
+    """Return formatted burn rate like '-12%/h' or '-15%/d', or None if idle/unknown."""
+    if bucket.get("disabled") or bucket["remaining"] < 0.005:
+        return None
+    hist = state.get("history", {}).get(bucket["id"], [])
+    if not hist:
+        return None
+    now_ts = now.timestamp()
+    window = RATE_WINDOW_5H if bucket["window"] == "5h" else RATE_WINDOW_WEEKLY
+    cur_reset = bucket["reset"]
+    ref = None
+    for entry in sorted((e for e in hist if isinstance(e, list) and len(e) >= 2), key=lambda e: e[0]):
+        ts, rem = entry[0], entry[1]
+        rt = parse_time(entry[2]) if len(entry) > 2 else None
+        age = now_ts - ts
+        if age < RATE_MIN_SECS or age > window:
+            continue
+        if not same_cycle(rt, cur_reset):
+            continue
+        if rem < bucket["remaining"] - 0.01:
+            continue
+        ref = (ts, rem)
+        break
+    if not ref:
+        return None
+    dt_secs = now_ts - ref[0]
+    drop = ref[1] - bucket["remaining"]
+    if drop < 0.005 or dt_secs < RATE_MIN_SECS:
+        return None
+    pct_per_hour = (drop * 100.0) / (dt_secs / 3600.0)
+    if round(pct_per_hour, 1) >= 10.0:
+        return "-%d%%/h" % round(pct_per_hour)
+    if pct_per_hour >= 1.0:
+        return "-%.1f%%/h" % pct_per_hour
+    pct_per_day = pct_per_hour * 24.0
+    if pct_per_day >= 1.0 and dt_secs >= 2 * 3600:
+        return "-%d%%/d" % round(pct_per_day)
+    return None
+
+
+def compute_rates(groups, state, now):
+    return {
+        b["id"]: calc_burn_rate(b, state, now)
+        for g in groups for b in g["buckets"]
+    }
+
+
+def _alert_tags(reasons):
+    alerts = []
+    for kind, text in reasons:
+        if kind == "low":
+            alerts.append("⚠️ " + html.escape(text))
+        elif kind == "reset":
+            alerts.append("🔄 " + html.escape(text))
+        elif kind == "remind":
+            alerts.append("⏰ " + html.escape(text))
+    return alerts
+
+
+def _format_groups(groups, now, rates=None):
+    rates = rates or {}
+    lines = []
+    for g in groups:
+        ordered = sorted(g["buckets"], key=lambda x: 0 if x["window"] == "5h" else 1)
+        active = [b for b in ordered if not b.get("disabled")]
+        if not active:
+            lines.append("%s: %s" % (html.escape(short_group(g["name"])), tr("disabled")))
+            continue
+        single = len(active) == 1
+        parts = []
+        for b in active:
+            w = html.escape(window_label(b["window"], b["name"]))
+            pct = round(b["remaining"] * 100)
+            reset_str = fmt_reset(b["reset"], now, with_delta=single) if b["reset"] else None
+            rate = rates.get(b["id"])
+            meta_parts = [x for x in (rate, reset_str) if x]
+            if meta_parts:
+                parts.append("%s <b>%d%%</b> (%s)" % (w, pct, " · ".join(meta_parts)))
+            else:
+                parts.append("%s <b>%d%%</b>" % (w, pct))
+        lines.append("%s: %s" % (html.escape(short_group(g["name"])), " · ".join(parts)))
+    return lines
+
+
+def format_message(groups, reasons, now, rates=None, email=None):
+    loc = tz_now(now)
+    head = "<b>AGY</b>"
+    if email:
+        head += " · %s" % html.escape(email)
+    head += " · %s" % loc.strftime("%m/%d %H:%M")
+    alerts = _alert_tags(reasons)
+    if alerts:
+        head += " · " + ", ".join(alerts)
+    return "\n".join([head] + _format_groups(groups, now, rates=rates))
+
+
+def format_multi_message(entries, now):
+    """Format 1 or more account reports into a single compact HTML message."""
+    if len(entries) == 1:
+        e = entries[0]
+        return format_message(e["groups"], e["reasons"], now, rates=e.get("rates"), email=e["email"])
+    loc = tz_now(now)
+    out = ["<b>AGY</b> · %s" % loc.strftime("%m/%d %H:%M")]
+    for e in entries:
+        out.append("")
+        sub = "<b>%s</b>" % html.escape(e["email"])
+        alerts = _alert_tags(e["reasons"])
+        if alerts:
+            sub += " · " + ", ".join(alerts)
+        out.append(sub)
+        out.extend(_format_groups(e["groups"], now, rates=e.get("rates")))
+    return "\n".join(out)
+
+
+def format_reminder_message(due, now):
+    loc = tz_now(now)
+    emails = sorted({item.get("email") for item in due if item.get("email")})
+    if len(emails) == 1:
+        head = "<b>AGY</b> · %s · %s · ⏰ %s" % (
+            html.escape(emails[0]), loc.strftime("%m/%d %H:%M"), tr("remind_header"))
+    else:
+        head = "<b>AGY</b> · %s · ⏰ %s" % (loc.strftime("%m/%d %H:%M"), tr("remind_header"))
+    out = [head]
+    show_email = len(emails) > 1
+    for item in due:
+        when = fmt_reset(item["reset"], now, with_delta=False)
+        delta = fmt_delta((item["reset"] - now).total_seconds())
+        pct = round(item["remaining"] * 100)
+        prefix = ("%s · " % html.escape(item["email"])) if show_email and item.get("email") else ""
+        out.append(tr("remind_line", prefix=prefix, label=html.escape(item["label"]),
+                      when=when, delta=delta, pct=pct))
+    return "\n".join(out)
+
+
+def html_to_markdown(text, bold="**", slack_escape=False):
+    """Convert our minimal HTML subset (<b>, <i>, entities) to Discord/Slack markdown."""
+    s = re.sub(r"<b>(.*?)</b>", lambda m: bold + m.group(1) + bold, text, flags=re.S)
+    s = re.sub(r"<i>(.*?)</i>", lambda m: "_" + m.group(1) + "_", s, flags=re.S)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = html.unescape(s)
+    if slack_escape:
+        s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return s
+
+
+# ----------------------------------------------------------- notifications
+def _http_post_json(url, payload, label_name, check_telegram_ok=False):
+    body = json.dumps(payload).encode()
+    delay = 2
+    for attempt in range(1, SEND_ATTEMPTS + 1):
+        wait = delay
+        try:
+            req = urllib.request.Request(
+                url, body, {"Content-Type": "application/json", "User-Agent": "agy-usage-bot/1.0"})
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:
+                raw = r.read()
+            if check_telegram_ok:
+                resp = json.loads(raw.decode() or "{}")
+                if resp.get("ok"):
+                    return True
+                log("telegram replied not ok: %s" % resp.get("description"))
+                return False
+            return True
+        except urllib.error.HTTPError as e:
+            hdr_retry = e.headers.get("Retry-After") if e.headers else None
+            try:
+                err = json.loads(e.read().decode() or "{}")
+            except Exception:
+                err = {}
+            finally:
+                e.close()
+            desc = err.get("description") or err.get("message") or e.reason
+            if e.code == 429:
+                retry_after = (err.get("parameters", {}).get("retry_after")
+                               or err.get("retry_after") or hdr_retry or delay)
+                try:
+                    wait = min(60, int(float(retry_after)) + 1)
+                except ValueError:
+                    wait = delay
+            elif e.code < 500:
+                log("%s HTTP %d: %s (not retrying)" % (label_name, e.code, desc))
+                return False
+            log("%s HTTP %d: %s (attempt %d/%d)" % (label_name, e.code, desc, attempt, SEND_ATTEMPTS))
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            log("%s request failed: %s (attempt %d/%d)" % (label_name, e, attempt, SEND_ATTEMPTS))
+        if attempt < SEND_ATTEMPTS:
+            time.sleep(wait)
+            delay *= 2
+    return False
+
+
+def send_telegram(token, chat, text, html_mode=True):
+    url = "%s/bot%s/sendMessage" % (API_BASE, token)
+    payload = {"chat_id": chat, "text": text, "disable_web_page_preview": True}
+    if html_mode:
+        payload["parse_mode"] = "HTML"
+    return _http_post_json(url, payload, "telegram", check_telegram_ok=True)
+
+
+def send_discord(webhook_url, text):
+    return _http_post_json(webhook_url, {"content": html_to_markdown(text, bold="**")}, "discord")
+
+
+def send_slack(webhook_url, text):
+    return _http_post_json(webhook_url, {"text": html_to_markdown(text, bold="*", slack_escape=True)}, "slack")
+
+
+def send_notifications(notifiers, text):
+    """Send to all configured channels; return True if every channel succeeded."""
+    all_ok = True
+    for n in notifiers:
+        kind = n["type"]
+        if kind == "telegram":
+            ok = send_telegram(n["token"], n["chat"], text)
+        elif kind == "discord":
+            ok = send_discord(n["url"], text)
+        elif kind == "slack":
+            ok = send_slack(n["url"], text)
+        else:
+            ok = False
+        all_ok = all_ok and ok
+    return all_ok
+
+
+# ----------------------------------------------------------------- state
+def load_state(path):
+    try:
+        with open(path) as f:
+            s = json.load(f)
+        return s if isinstance(s, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(path, state):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def ensure_v2_state(state, default_email=None):
+    """Upgrade legacy single-account state dict in place to v2 multi-account schema."""
+    if state.get("version") == 2 and isinstance(state.get("accounts"), dict):
+        return state
+    accounts = {}
+    if state.get("buckets") and default_email:
+        acc = {
+            "email": default_email,
+            "buckets": state.get("buckets", {}),
+            "history": state.get("history", {}),
+            "reminded": state.get("reminded", {}),
+            "last_post": state.get("last_post", 0),
+            "last_seen": state.get("last_seen", 0),
+        }
+        if "last_error_alert" in state:
+            acc["last_error_alert"] = state["last_error_alert"]
+        if "fail_streak" in state:
+            acc["fail_streak"] = state["fail_streak"]
+        accounts[default_email] = acc
+    v2 = {
+        "version": 2,
+        "accounts": accounts,
+    }
+    if state.get("last_daily"):
+        v2["last_daily"] = state["last_daily"]
+    if state.get("last_post"):
+        v2["last_daily_post"] = state["last_post"]
+    state.clear()
+    state.update(v2)
+    return state
+
+
+def observe(groups, state, now, posted, reasons, update_daily=True):
+    """Update an account state dict in place with the latest observation."""
+    now_ts = int(now.timestamp())
+    prev_buckets = state.get("buckets", {})
+    new_buckets = {}
+    for g in groups:
+        for b in g["buckets"]:
+            bid = b["id"]
+            lv = level(b["remaining"])
+            p = prev_buckets.get(bid)
+            if not isinstance(p, dict):
+                p = {}
+            rt_prev = parse_time(p.get("reset"))
+            prev_rem = float(p["remaining"]) if p.get("remaining") is not None else 0.0
+            same = same_cycle(rt_prev, b["reset"]) and b["remaining"] <= prev_rem + 0.05
+            max_lv = max(lv, p.get("max_level", p.get("level", 0))) if same and not b.get("disabled") else lv
+            new_buckets[bid] = {
+                "label": label(g, b), "window": b["window"], "remaining": round(b["remaining"], 4),
+                "level": lv, "max_level": max_lv,
+                "reset": b["reset"].strftime("%Y-%m-%dT%H:%M:%SZ") if b["reset"] else None,
+                "disabled": bool(b.get("disabled", False)),
+            }
+    state["buckets"] = new_buckets
+    history = state.setdefault("history", {})
+    for g in groups:
+        for b in g["buckets"]:
+            bid = b["id"]
+            if b.get("disabled"):
+                history.pop(bid, None)
+                continue
+            rem = round(b["remaining"], 4)
+            rt_iso = b["reset"].strftime("%Y-%m-%dT%H:%M:%SZ") if b["reset"] else None
+            hist = [e for e in history.get(bid, []) if isinstance(e, list) and len(e) >= 2]
+            if hist:
+                last_ts, last_rem = hist[-1][0], hist[-1][1]
+                last_rt = parse_time(hist[-1][2]) if len(hist[-1]) > 2 else None
+                if not same_cycle(last_rt, b["reset"]) or rem > last_rem + 0.02:
+                    hist = []  # new reset cycle -> reset burn-rate baseline
+                elif now_ts - last_ts < 600 and abs(rem - last_rem) < 0.01:
+                    history[bid] = hist[-HISTORY_MAX:]
+                    continue
+            hist.append([now_ts, rem, rt_iso])
+            history[bid] = hist[-HISTORY_MAX:]
+    if posted:
+        reminded = state.setdefault("reminded", {})
+        for g in groups:
+            for b in g["buckets"]:
+                if is_remind_due(b["remaining"], b.get("disabled", False), b["reset"], state, b["id"], now,
+                                 window=b["window"]):
+                    reminded[b["id"]] = b["reset"].strftime("%Y-%m-%dT%H:%M:%SZ")
+    state["last_seen"] = now_ts
+    if posted:
+        state["last_post"] = now_ts
+    if update_daily:
+        local = tz_now(now)
+        if local.hour >= _runtime["daily_hour"] and now.timestamp() - state.get("last_post", 0) < DAILY_SLACK_SECS:
+            state["last_daily"] = local.strftime("%Y-%m-%d")
+
+
+def _bad_input_snippet(raw, exc):
+    stripped = raw.strip()
+    if not stripped:
+        return "empty input"
+    if stripped.startswith("{"):
+        return str(exc)
+    return "agy output: " + stripped[:200]
+
+
+def _handle_fetch_error(notifiers, acc_state, raw, exc, now, dry_run=False, email=None):
+    snippet = _bad_input_snippet(raw, exc)
+    log("bad input%s: %s" % ((" (%s)" % email) if email else "", snippet))
+    if dry_run:
+        return
+    streak = int(acc_state.get("fail_streak", 0)) + 1
+    acc_state["fail_streak"] = streak
+    low_snip = snippet.lower()
+    is_auth_err = any(k in low_snip for k in ("sign in", "login", "auth", "credential", "token"))
+    if ((streak >= FAIL_STREAK_ALERT or is_auth_err)
+            and now.timestamp() - acc_state.get("last_error_alert", 0) >= ERROR_ALERT_SECS):
+        prefix = ("<b>AGY</b> · %s · ⚠️ %s" % (html.escape(email), tr("fetch_failed"))
+                  if email else "<b>AGY</b> · ⚠️ %s" % tr("fetch_failed"))
+        msg = "%s\n%s\n%s" % (prefix, html.escape(snippet[:200]), tr("fetch_hint"))
+        if send_notifications(notifiers, msg):
+            acc_state["last_error_alert"] = int(now.timestamp())
+
+
+# ------------------------------------------------------------ operations
+def check_reminders(notifiers, now, dry_run=False):
+    """Inspect saved state.json and send <=1h reset heads-up once per reset."""
+    if not dry_run:
+        os.makedirs(os.path.dirname(STATE_FILE) or ".", exist_ok=True)
+    lock = None
+    if not dry_run:
+        lock = open(STATE_FILE + ".lock", "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        state = load_state(STATE_FILE)
+        due = []
+        if state.get("version") == 2 and isinstance(state.get("accounts"), dict):
+            targets = [(email, acc) for email, acc in sorted(state["accounts"].items())]
+        else:
+            targets = [(None, state)]
+        for email, acc_state in targets:
+            for bid, info in sorted(acc_state.get("buckets", {}).items()):
+                if not isinstance(info, dict):
+                    continue
+                rt = parse_time(info.get("reset"))
+                raw_rem = info.get("remaining")
+                try:
+                    rem = 1.0 if raw_rem is None else float(raw_rem)
+                except (TypeError, ValueError):
+                    continue
+                dis = bool(info.get("disabled", False))
+                if is_remind_due(rem, dis, rt, acc_state, bid, now, window=infer_window(bid, info)):
+                    due.append({
+                        "email": email,
+                        "acc_state": acc_state,
+                        "id": bid,
+                        "label": fallback_label(bid, info.get("label")),
+                        "remaining": rem,
+                        "reset": rt,
+                    })
+        if not due:
+            return 0
+        text = format_reminder_message(due, now)
+        if dry_run:
+            print(text)
+            return 0
+        if not send_notifications(notifiers, text):
+            return 1
+        now_ts = int(now.timestamp())
+        for item in due:
+            acc = item["acc_state"]
+            acc.setdefault("reminded", {})[item["id"]] = item["reset"].strftime("%Y-%m-%dT%H:%M:%SZ")
+            acc["last_post"] = now_ts
+        if state.get("version") == 2:
+            reminded_emails = {i["email"] for i in due if i.get("email")}
+            all_emails = set(state.get("accounts", {}).keys())
+            if all_emails and reminded_emails >= all_emails:
+                state["last_daily_post"] = now_ts
+        save_state(STATE_FILE, state)
+        log("reminded (%s)" % ", ".join(
+            ("%s:%s" % (i["email"], i["id"])) if i["email"] else i["id"] for i in due))
+        return 0
+    finally:
+        if lock:
+            lock.close()
+
+
+def poll_accounts(notifiers, now, force=False, dry_run=False, fetcher=None):
+    """Poll all accounts under ACCOUNTS_DIR and send combined/event notifications."""
+    accounts = discover_accounts()
+    if not accounts:
+        log("no authenticated accounts found in %s" % ACCOUNTS_DIR)
+        return 3
+    fetcher = fetcher or fetch_account_usage
+
+    poll_lock = None
+    if not dry_run:
+        os.makedirs(os.path.dirname(STATE_FILE) or ".", exist_ok=True)
+        # Serialize concurrent polls (e.g. timer + manual web refresh) so two agy processes
+        # never touch the same account HOME/OAuth token simultaneously, without blocking reminders.
+        poll_lock = open(STATE_FILE + ".poll.lock", "a")
+        fcntl.flock(poll_lock, fcntl.LOCK_EX)
+
+    try:
+        # Fetch all accounts BEFORE holding state.json.lock so slow network calls don't block reminders
+        fetched = [(acc, fetcher(acc["dir"])) for acc in accounts]
+
+        lock = None
+        if not dry_run:
+            lock = open(STATE_FILE + ".lock", "a")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            state = load_state(STATE_FILE)
+            ensure_v2_state(state, default_email=accounts[0]["email"] if len(accounts) == 1 else None)
+
+            # Prune state entries for removed accounts so stale reminders never fire
+            active_emails = {acc["email"] for acc in accounts}
+            for stale in [k for k in list(state["accounts"]) if k not in active_emails]:
+                state["accounts"].pop(stale, None)
+
+            daily_due = is_daily_due(state, now)
+            parsed_ok = []
+            any_error = False
+
+            for acc, raw in fetched:
+                email = acc["email"]
+                acc_state = state["accounts"].setdefault(email, {"email": email})
+                acc_state["email"] = email
+                try:
+                    groups = parse_report(json.loads(raw))
+                except ValueError as e:
+                    any_error = True
+                    _handle_fetch_error(notifiers, acc_state, raw, e, now, dry_run=dry_run, email=email)
+                    continue
+                reasons = decide(groups, acc_state, now, force=force, include_daily=False)
+                if daily_due:
+                    reasons.append(("daily", "daily summary"))
+                rates = compute_rates(groups, acc_state, now)
+                parsed_ok.append({
+                    "email": email,
+                    "acc_state": acc_state,
+                    "groups": groups,
+                    "reasons": reasons,
+                    "rates": rates,
+                })
+
+            if not parsed_ok:
+                if not dry_run:
+                    save_state(STATE_FILE, state)
+                return 2
+
+            # Combined report if daily/force, otherwise include only accounts with active events
+            if force or daily_due:
+                to_post = parsed_ok
+            else:
+                to_post = [e for e in parsed_ok if e["reasons"]]
+
+            if not to_post:
+                log("nothing to report")
+                if not dry_run:
+                    for e in parsed_ok:
+                        observe(e["groups"], e["acc_state"], now, False, [], update_daily=False)
+                        e["acc_state"].pop("fail_streak", None)
+                        e["acc_state"].pop("last_error_alert", None)
+                    save_state(STATE_FILE, state)
+                return 2 if any_error else 0
+
+            text = format_multi_message(to_post, now)
+            if dry_run:
+                print(text)
+                return 0
+            if not send_notifications(notifiers, text):
+                # Still persist error streak for any failed accounts, leave ok accounts untouched for retry
+                if any_error:
+                    save_state(STATE_FILE, state)
+                return 1
+
+            posted_emails = {e["email"] for e in to_post}
+            log("posted (%s)" % ", ".join(
+                "%s:[%s]" % (e["email"], ",".join(r[0] for r in e["reasons"])) for e in to_post))
+            for e in parsed_ok:
+                was_posted = e["email"] in posted_emails
+                observe(e["groups"], e["acc_state"], now, was_posted, e["reasons"], update_daily=False)
+                e["acc_state"].pop("fail_streak", None)
+                e["acc_state"].pop("last_error_alert", None)
+
+            now_ts = int(now.timestamp())
+            if daily_due or (not any_error and (force or len(to_post) == len(accounts))):
+                state["last_daily_post"] = now_ts
+                local = tz_now(now)
+                if local.hour >= _runtime["daily_hour"]:
+                    state["last_daily"] = local.strftime("%Y-%m-%d")
+            save_state(STATE_FILE, state)
+            return 2 if any_error else 0
+        finally:
+            if lock:
+                lock.close()
+    finally:
+        if poll_lock:
+            poll_lock.close()
+
+
+# ------------------------------------------------------------------ main
+def run(args, stdin=None, now=None, fetcher=None):
+    now = now or dt.datetime.now(dt.timezone.utc)
+    notifiers = get_config(quiet=args.dry_run) or ([] if args.dry_run else None)
+    if notifiers is None:
+        return 3
+
+    if args.test:
+        loc = tz_now(now)
+        tz_abbr = loc.tzname() or ""
+        when = ("%s %s" % (loc.strftime("%Y-%m-%d %H:%M"), tz_abbr)).strip()
+        ok = send_notifications(notifiers, tr("online", when=when))
+        return 0 if ok else 1
+
+    if getattr(args, "check_reminders", False):
+        return check_reminders(notifiers, now, dry_run=args.dry_run)
+
+    if getattr(args, "poll_accounts", False):
+        return poll_accounts(notifiers, now, force=args.force, dry_run=args.dry_run, fetcher=fetcher)
+
+    raw = (stdin if stdin is not None else sys.stdin).read(MAX_STDIN_BYTES)
+
+    os.makedirs(os.path.dirname(STATE_FILE) or ".", exist_ok=True) if not args.dry_run else None
+    lock = None
+    if not args.dry_run:
+        lock = open(STATE_FILE + ".lock", "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        state = load_state(STATE_FILE)
+        try:
+            groups = parse_report(json.loads(raw))
+        except ValueError as e:  # includes JSONDecodeError
+            _handle_fetch_error(notifiers, state, raw, e, now, dry_run=args.dry_run)
+            if not args.dry_run:
+                save_state(STATE_FILE, state)
+            return 2
+
+        reasons = decide(groups, state, now, force=args.force)
+        if not reasons:
+            log("nothing to report")
+            if not args.dry_run:
+                observe(groups, state, now, False, reasons)
+                state.pop("fail_streak", None)
+                save_state(STATE_FILE, state)
+            return 0
+        text = format_message(groups, reasons, now, rates=compute_rates(groups, state, now))
+        if args.dry_run:
+            print(text)
+            return 0
+        if not send_notifications(notifiers, text):
+            return 1  # state untouched -> next run retries
+        log("posted (%s)" % ", ".join(r[0] for r in reasons))
+        observe(groups, state, now, True, reasons)
+        state.pop("last_error_alert", None)
+        state.pop("fail_streak", None)
+        save_state(STATE_FILE, state)
+        return 0
+    finally:
+        if lock:
+            lock.close()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--test", action="store_true", help="send a test message and exit")
+    ap.add_argument("--dry-run", action="store_true", help="print the message instead of sending")
+    ap.add_argument("--force", action="store_true", help="post regardless of schedule")
+    ap.add_argument("--check-reminders", action="store_true",
+                    help="check saved state for buckets resetting within 1 hour")
+    ap.add_argument("--poll-accounts", action="store_true",
+                    help="poll all accounts in AGY_ACCOUNTS_DIR and send notifications")
+    args = ap.parse_args(argv)
+    if not args.test and not args.check_reminders and not args.poll_accounts and sys.stdin.isatty():
+        ap.error("pipe `agy usage --json` into stdin (or use --poll-accounts / --check-reminders / --test)")
+    return run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

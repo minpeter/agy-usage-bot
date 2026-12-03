@@ -1,0 +1,255 @@
+import {
+  buildMidnightCalendar,
+  fmtDelta,
+  formatResetClock,
+  shortEmail,
+  type TzConfig,
+} from "@/lib/format";
+import type { UpcomingReset } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+/**
+ * Open-canvas continuous-grid Reset Schedule (Cron / Linear Roadmap style):
+ * - Continuous full-height vertical midnight hairlines spanning header through every swimlane.
+ * - Zero outer card box, zero disconnected floating shaded rectangles.
+ * - 5h resets appear cleanly as a quiet inline row above the weekly grid.
+ */
+export function ResetTimeline({
+  items,
+  nowSec,
+  tz,
+  onSelectAccount,
+}: {
+  items: UpcomingReset[];
+  nowSec: number;
+  tz: TzConfig;
+  onSelectAccount: (email: string) => void;
+}) {
+  const { startTs, endTs, bands, rangeLabel } = buildMidnightCalendar(nowSec, tz);
+  const totalSpan = Math.max(1, endTs - startTs);
+
+  const shortTerm = items.filter((i) => i.window === "5h");
+  const weekly = items.filter((i) => i.window !== "5h");
+  const uniqueShortAccounts = new Set(shortTerm.map((i) => i.email));
+  const sharedShortAccount = uniqueShortAccounts.size === 1 ? shortTerm[0].email : null;
+
+  const laneMap = new Map<string, UpcomingReset[]>();
+  for (const item of weekly) {
+    const arr = laneMap.get(item.email) ?? [];
+    arr.push(item);
+    laneMap.set(item.email, arr);
+  }
+  const lanes = Array.from(laneMap.entries()).map(([email, events]) => ({
+    email,
+    events: events.sort((a, b) => a.reset_ts - b.reset_ts),
+  }));
+
+  return (
+    <section className="space-y-3">
+      {/* Section Header */}
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex items-baseline gap-2.5">
+          <h2 className="text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
+            Reset Schedule
+          </h2>
+          <span className="text-xs text-muted-foreground/75 tnum">{rangeLabel}</span>
+        </div>
+        <div className="flex items-center gap-4 text-[11px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-foreground/85" aria-hidden="true" />
+            <span>Gemini</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rotate-45 rounded-[1px] bg-foreground/85" aria-hidden="true" />
+            <span>Claude·GPT</span>
+          </span>
+          <span className="hidden sm:inline-flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400" aria-hidden="true" />
+            <span>Full recovery</span>
+          </span>
+        </div>
+      </div>
+
+      <div className="border-t border-border">
+        {/* Quiet inline 5h strip — borderless, zero shaded grey bar */}
+        {shortTerm.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border py-2.5 text-xs">
+            <span className="w-[144px] shrink-0 text-[11px] text-muted-foreground">
+              5h windows{sharedShortAccount ? ` · ${shortEmail(sharedShortAccount)}` : ""}
+            </span>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              {shortTerm.map((item, idx) => (
+                <div key={`${item.email}-${item.group}-5h`} className="inline-flex items-center gap-3">
+                  {idx > 0 && <span className="h-3 w-px bg-border" aria-hidden="true" />}
+                  <button
+                    type="button"
+                    onClick={() => onSelectAccount(item.email)}
+                    className="inline-flex items-baseline gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+                  >
+                    {!sharedShortAccount && (
+                      <span className="font-medium text-foreground">{shortEmail(item.email)}</span>
+                    )}
+                    <span className="text-muted-foreground">{item.group}</span>
+                    <span className="font-medium text-foreground tnum">
+                      {formatResetClock(item.reset_ts, nowSec, tz)}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground/80 tnum">
+                      {fmtDelta(item.reset_ts - nowSec)}
+                    </span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {lanes.length === 0 ? (
+          <div className="py-6 text-center text-xs text-muted-foreground">No weekly resets scheduled.</div>
+        ) : (
+          <div className="relative">
+            {/* Continuous full-height vertical midnight gridlines across header + all lanes */}
+            <div
+              className="pointer-events-none absolute inset-0 hidden md:grid md:grid-cols-[144px_1fr_168px] md:gap-6"
+              aria-hidden="true"
+            >
+              <div />
+              <div className="relative h-full">
+                {bands.map((band, idx) => (
+                  <span
+                    key={band.key}
+                    className={cn(
+                      "absolute inset-y-0 border-l border-border/70",
+                      idx === 0 && "border-l-0"
+                    )}
+                    style={{ left: `${band.leftPct}%`, width: `${band.widthPct}%` }}
+                  />
+                ))}
+              </div>
+              <div />
+            </div>
+
+            {/* Day-column header */}
+            <div className="hidden border-b border-border/60 py-2 md:grid md:grid-cols-[144px_1fr_168px] md:items-center md:gap-6">
+              <span className="text-[11px] text-muted-foreground/80">Account</span>
+              <div className="relative h-4 text-[11px] text-muted-foreground/80 tnum">
+                {bands.map((band) => (
+                  <span
+                    key={band.key}
+                    className={cn(
+                      "absolute top-0 truncate text-center leading-4",
+                      band.isToday ? "font-medium text-foreground" : "text-muted-foreground/80"
+                    )}
+                    style={{ left: `${band.leftPct}%`, width: `${band.widthPct}%` }}
+                  >
+                    {band.widthPct >= 6 ? band.label : ""}
+                  </span>
+                ))}
+              </div>
+              <span className="text-right text-[11px] text-muted-foreground/80">Weekly resets</span>
+            </div>
+
+            {/* Swimlanes */}
+            <div className="divide-y divide-border/60">
+              {lanes.map(({ email, events }) => {
+                const anyFullRecovery = events.some((ev) => ev.pct <= 0);
+
+                return (
+                  <button
+                    key={email}
+                    type="button"
+                    onClick={() => onSelectAccount(email)}
+                    className="group relative -mx-2 grid w-[calc(100%+1rem)] cursor-pointer grid-cols-1 gap-2 rounded-lg px-2 py-3 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:grid-cols-[144px_1fr_168px] md:items-center md:gap-6"
+                  >
+                    {/* Account label */}
+                    <div className="min-w-0">
+                      <div className="truncate text-[13px] font-medium tracking-tight text-foreground">
+                        {shortEmail(email)}
+                      </div>
+                      <div
+                        className={cn(
+                          "mt-0.5 text-[11px]",
+                          anyFullRecovery
+                            ? "text-emerald-700 dark:text-emerald-400/90"
+                            : "text-muted-foreground/80"
+                        )}
+                      >
+                        {anyFullRecovery ? "+100% recovery" : "Weekly refresh"}
+                      </div>
+                    </div>
+
+                    {/* Clean horizontal timeline rail over continuous vertical grid */}
+                    <div className="relative hidden h-6 items-center md:flex">
+                      <div className="relative h-px w-full bg-border">
+                        <span
+                          className="absolute left-0 top-1/2 h-2 w-px -translate-y-1/2 bg-muted-foreground/50"
+                          aria-hidden="true"
+                        />
+                        {events.map((ev, evIdx) => {
+                          const posPct = Math.max(1.5, Math.min(98.5, ((ev.reset_ts - startTs) / totalSpan) * 100));
+                          const prevEv = evIdx > 0 ? events[evIdx - 1] : null;
+                          const nextEv = evIdx + 1 < events.length ? events[evIdx + 1] : null;
+                          const prevPos = prevEv
+                            ? Math.max(1.5, Math.min(98.5, ((prevEv.reset_ts - startTs) / totalSpan) * 100))
+                            : null;
+                          const nextPos = nextEv
+                            ? Math.max(1.5, Math.min(98.5, ((nextEv.reset_ts - startTs) / totalSpan) * 100))
+                            : null;
+                          const crowded =
+                            (prevPos !== null && Math.abs(posPct - prevPos) < 1.8) ||
+                            (nextPos !== null && Math.abs(nextPos - posPct) < 1.8);
+                          const yOffset = crowded ? (evIdx % 2 === 0 ? "-translate-y-[85%]" : "-translate-y-[15%]") : "-translate-y-1/2";
+                          const isClaude = ev.group.toLowerCase().includes("claude");
+                          const recoversFull = ev.pct <= 0;
+                          return (
+                            <span
+                              key={`${ev.group}-${ev.window}`}
+                              title={`${ev.group} Weekly (${ev.pct}% → 100%) · ${formatResetClock(ev.reset_ts, nowSec, tz)}`}
+                              className={cn(
+                                "absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 ring-2 ring-background transition-transform group-hover:scale-110",
+                                yOffset,
+                                isClaude ? "rotate-45 rounded-[2px]" : "rounded-full",
+                                recoversFull ? "bg-emerald-600 dark:bg-emerald-400" : "bg-foreground"
+                              )}
+                              style={{ left: `${posPct}%` }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Aligned 3-column schedule matching marker shape */}
+                    <div className="space-y-1 text-[11px] tnum">
+                      {events.map((ev) => {
+                        const isClaude = ev.group.toLowerCase().includes("claude");
+                        const recoversFull = ev.pct <= 0;
+                        return (
+                          <div
+                            key={`${ev.group}-${ev.window}`}
+                            className="grid grid-cols-[10px_1fr_auto] items-center gap-2"
+                          >
+                            <span
+                              className={cn(
+                                "mx-auto h-1.5 w-1.5",
+                                isClaude ? "rotate-45 rounded-[1px]" : "rounded-full",
+                                recoversFull ? "bg-emerald-600 dark:bg-emerald-400" : "bg-foreground/80"
+                              )}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate text-muted-foreground">{ev.group}</span>
+                            <span className="text-right font-medium text-foreground">
+                              {formatResetClock(ev.reset_ts, nowSec, tz)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
