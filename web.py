@@ -356,7 +356,9 @@ def build_prometheus_metrics(payload):
     for acc in accounts:
         email = acc.get("email", "")
         al = _prom_labels([("account", email)])
-        last_seen_lines.append("agy_account_last_seen_timestamp_seconds%s %d" % (al, int(acc.get("last_seen") or 0)))
+        last_seen_val = int(acc.get("last_seen") or 0)
+        if last_seen_val > 0:
+            last_seen_lines.append("agy_account_last_seen_timestamp_seconds%s %d" % (al, last_seen_val))
         fail_lines.append("agy_account_fail_streak%s %d" % (al, int(acc.get("fail_streak") or 0)))
         for g in acc.get("groups") or []:
             gname = g.get("name", "")

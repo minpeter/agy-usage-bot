@@ -341,6 +341,13 @@ class WebTest(unittest.TestCase):
         self.assertEqual(usage["accounts"][0]["last_error"], "auth expired")
         self.assertEqual(usage["accounts"][0]["last_error_at"], stale_ts + 10)
 
+        # Pending account (last_seen == 0) must not emit epoch-0 last_seen timestamp
+        bot.save_state(bot.STATE_FILE, {
+            "version": 2,
+            "accounts": {"new@gmail.com": {"email": "new@gmail.com", "last_seen": 0, "buckets": {}}},
+        })
+        self.assertNotIn("agy_account_last_seen_timestamp_seconds", self.req("/metrics")[2])
+
         # Basic Auth protects /metrics while leaving /healthz and /readyz reachable for probes
         with open(bot.ENV_FILE, "a") as f:
             f.write("WEB_BASIC_AUTH=admin:pw\n")

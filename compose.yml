@@ -3,11 +3,15 @@ services:
     build: .
     image: ghcr.io/minpeter/agy-usage-bot:latest
     restart: unless-stopped
+    # Match host agybot UID/GID so bind-mounted /var/lib/agy-usage-bot (0750) is readable.
+    user: "${AGY_UID:-1000}:${AGY_GID:-1000}"
     ports:
       - "8787:8787"
+    env_file:
+      - path: /etc/agy-usage-bot/config.env
+        required: false
     environment:
       WEB_HOST: "0.0.0.0"
       WEB_PORT: "8787"
     volumes:
-      - /var/lib/agy-usage-bot:/var/lib/agy-usage-bot
-      - /etc/agy-usage-bot/config.env:/etc/agy-usage-bot/config.env:ro
+      - /var/lib/agy-usage-bot:/var/lib/agy-usage-bot:ro

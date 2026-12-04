@@ -2,6 +2,21 @@
 
 All notable changes to `agy-usage-bot` are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Omit `agy_account_last_seen_timestamp_seconds` for accounts with `last_seen == 0` (pending) so staleness alerts do not report a 1970 epoch age.
+- Raise `agy-usage-web.service` `MemoryMax` from `256M` to `512M` to match `agy-usage-poll.service` during manual `POST /api/refresh` runs.
+- Use `env_file` and configurable `AGY_UID`/`AGY_GID` in `compose.yml` to avoid bind-mount permission errors with `0600` config files and `0750` host state directories.
+- Serve a 180×180 PNG `apple-touch-icon.png` for iOS Safari home screen compatibility.
+
+## [1.1.2] - 2026-12-04
+
+### Changed
+- Upgraded web dashboard stack to Vite 8, `@vitejs/plugin-react` 6, TypeScript 7, and `lucide-react` 1.87; upgraded Docker runtime base image to `python:3.15-slim`.
+- Added PWA web app manifest (`manifest.webmanifest`), `theme-color`, and app icon.
+- Added Docker image build smoke check to CI and multi-arch (`linux/amd64`, `linux/arm64`) GHCR publishing to Release workflow.
+
 ## [1.1.0] - 2026-12-04
 
 ### Added
