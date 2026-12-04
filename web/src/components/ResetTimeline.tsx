@@ -5,6 +5,7 @@ import {
   shortEmail,
   type TzConfig,
 } from "@/lib/format";
+import { ModelGlyph } from "@/components/ModelGlyph";
 import type { UpcomingReset } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -56,11 +57,11 @@ export function ResetTimeline({
         </div>
         <div className="flex items-center gap-4 text-[11px] text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-foreground/85" aria-hidden="true" />
+            <ModelGlyph kind="gemini" className="h-3 w-3 text-foreground" />
             <span>Gemini</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rotate-45 rounded-[1px] bg-foreground/85" aria-hidden="true" />
+            <ModelGlyph kind="claude" className="h-3 w-3 text-foreground" />
             <span>Claude·GPT</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
@@ -69,10 +70,6 @@ export function ResetTimeline({
               aria-hidden="true"
             />
             <span>Weekend</span>
-          </span>
-          <span className="hidden sm:inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400" aria-hidden="true" />
-            <span>Full recovery</span>
           </span>
         </div>
       </div>
@@ -90,19 +87,18 @@ export function ResetTimeline({
                 const imminent = secsLeft > 0 && secsLeft < 2 * 3600;
                 return (
                   <div key={`${item.email}-${item.group}-5h`} className="inline-flex items-center gap-3">
-                    {idx > 0 && !imminent && (
-                      <span className="h-3 w-px bg-border" aria-hidden="true" />
-                    )}
+                    {idx > 0 && <span className="h-3 w-px bg-border" aria-hidden="true" />}
                     <button
                       type="button"
                       onClick={() => onSelectAccount(item.email)}
-                      className={cn(
-                        "inline-flex items-baseline gap-1.5 rounded px-1 py-0.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer",
-                        imminent
-                          ? "bg-amber-500/10 px-1.5 ring-1 ring-inset ring-amber-500/30 hover:bg-amber-500/15"
-                          : "hover:bg-accent"
-                      )}
+                      className="inline-flex items-baseline gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
                     >
+                      {imminent && (
+                        <span
+                          className="h-1 w-1 shrink-0 translate-y-[-1px] rounded-full bg-amber-600 dark:bg-amber-500"
+                          aria-hidden="true"
+                        />
+                      )}
                       {!sharedShortAccount && (
                         <span className="font-medium text-foreground">{shortEmail(item.email)}</span>
                       )}
@@ -275,13 +271,19 @@ export function ResetTimeline({
                               key={`${ev.group}-${ev.window}`}
                               title={`${ev.group} Weekly (${ev.pct}% → 100%) · ${formatResetClock(ev.reset_ts, nowSec, tz)}`}
                               className={cn(
-                                "absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 ring-2 ring-background transition-transform group-hover:scale-110",
+                                "absolute top-1/2 -translate-x-1/2 transition-transform group-hover:scale-110",
                                 yOffset,
-                                isClaude ? "rotate-45 rounded-[2px]" : "rounded-full",
-                                recoversFull ? "bg-emerald-600 dark:bg-emerald-400" : "bg-foreground"
+                                recoversFull
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-foreground"
                               )}
                               style={{ left: `${posPct}%` }}
-                            />
+                            >
+                              <ModelGlyph
+                                kind={isClaude ? "claude" : "gemini"}
+                                className="h-3 w-3 drop-shadow-[0_0_2px_var(--background)]"
+                              />
+                            </span>
                           );
                         })}
                       </div>
@@ -295,16 +297,17 @@ export function ResetTimeline({
                         return (
                           <div
                             key={`${ev.group}-${ev.window}`}
-                            className="grid grid-cols-[8px_auto_1fr] items-center gap-1.5"
+                            className="grid grid-cols-[10px_auto_1fr] items-center gap-1.5"
                             title={`${ev.group} weekly · ${ev.pct}% → 100%`}
                           >
-                            <span
+                            <ModelGlyph
+                              kind={isClaude ? "claude" : "gemini"}
                               className={cn(
-                                "h-1.5 w-1.5",
-                                isClaude ? "rotate-45 rounded-[1px]" : "rounded-full",
-                                recoversFull ? "bg-emerald-600 dark:bg-emerald-400" : "bg-foreground"
+                                "h-2 w-2",
+                                recoversFull
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-foreground"
                               )}
-                              aria-hidden="true"
                             />
                             <span className="font-medium text-foreground">
                               {formatResetClock(ev.reset_ts, nowSec, tz)}
