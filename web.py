@@ -65,7 +65,7 @@ def load_web_settings():
         file_sig = (path, None, None)
     env_sig = tuple(
         os.environ.get(k, "")
-        for k in ("BOT_LANG", "TZ", "TZ_OFFSET", "WEB_HOST", "WEB_PORT", "WEB_BASIC_AUTH")
+        for k in ("BOT_LANG", "TZ", "TZ_OFFSET", "WEB_HOST", "WEB_PORT", "WEB_BASIC_AUTH", "POLL_INTERVAL_MIN")
     )
     cache_key = (file_sig, env_sig)
 
@@ -93,6 +93,11 @@ def load_web_settings():
     except ValueError:
         port = 8787
     basic_auth = get("WEB_BASIC_AUTH", "").strip()
+    try:
+        poll_interval_min = int(float(get("POLL_INTERVAL_MIN", "30")))
+    except ValueError:
+        poll_interval_min = 30
+    poll_interval_min = max(1, min(1440, poll_interval_min))
     tz_label, tz_iana, tz_offset_min = _describe_tz(resolved_tz)
     result = {
         "host": host,
@@ -103,6 +108,7 @@ def load_web_settings():
         "tz_label": tz_label,
         "tz_iana": tz_iana,
         "tz_offset_min": tz_offset_min,
+        "poll_interval_min": poll_interval_min,
     }
     with _settings_lock:
         bot._runtime["lang"] = lang
@@ -261,12 +267,19 @@ def build_usage_payload(now=None):
         cooldown_left = max(0, int(REFRESH_COOLDOWN_SECS - elapsed)) if _refresh_state["last_ts"] else 0
 
     tz_label, tz_iana, tz_offset_min = _describe_tz(settings["tz_obj"], now)
+    # The poll timer fires on wall-clock boundaries (`OnCalendar=*:0/30`), which are
+    # exact multiples of the interval in epoch seconds, so the next run is arithmetic.
+    interval_secs = settings["poll_interval_min"] * 60
+    now_ts = int(now.timestamp())
+    next_poll_ts = (now_ts // interval_secs + 1) * interval_secs
     return {
-        "generated_at": int(now.timestamp()),
+        "generated_at": now_ts,
         "lang": settings["lang"],
         "tz": tz_label,
         "tz_iana": tz_iana,
         "tz_offset_min": tz_offset_min,
+        "poll_interval_min": settings["poll_interval_min"],
+        "next_poll_ts": next_poll_ts,
         "refreshing": running,
         "refresh_cooldown_left": cooldown_left,
         "accounts": accounts_out,

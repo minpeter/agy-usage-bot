@@ -451,13 +451,49 @@ export default function App() {
           ? "bg-amber-600 dark:bg-amber-500"
           : "bg-red-600 dark:bg-red-500";
 
+  // The header answers "is this current?" — so it pairs data age with when the next
+  // automatic poll lands, and hides the timezone here (moved to the schedule header,
+  // where the clock times that actually depend on it are rendered).
+  const nextPollTs = data?.next_poll_ts ?? null;
+  const pollIntervalMin = data?.poll_interval_min ?? 30;
+  const nextPollIn = nextPollTs ? nextPollTs - nowSec : null;
+
   const statusText = isError
     ? `Offline · ${fmtAgo(newestSeen, nowSec)}`
     : data?.refreshing
-      ? "Polling..."
+      ? "Polling…"
       : freshness === "fresh"
-        ? `Synced ${fmtAgo(newestSeen, nowSec)} · ${data?.tz ?? "UTC"}`
-        : `Stale (${fmtAgo(newestSeen, nowSec)}) · ${data?.tz ?? "UTC"}`;
+        ? `Synced ${fmtAgo(newestSeen, nowSec)}`
+        : `Stale · ${fmtAgo(newestSeen, nowSec)}`;
+
+  const nextPollText =
+    !isError && !data?.refreshing && nextPollIn !== null
+      ? nextPollIn > 60
+        ? `next ${Math.round(nextPollIn / 60)}m`
+        : "next <1m"
+      : null;
+
+  // Format exact timestamps in the *server's* zone, since that is the zone the
+  // dashboard labels everything with (a browser in another zone would mislead).
+  const fmtExact = (ts: number) => {
+    try {
+      return new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone: data?.tz_iana ?? undefined,
+      }).format(new Date(ts * 1000));
+    } catch {
+      return new Date(ts * 1000).toLocaleString();
+    }
+  };
+
+  const statusTooltip = [
+    newestSeen ? `Last poll ${fmtExact(newestSeen)} (${data?.tz ?? "UTC"})` : "Not polled yet",
+    nextPollTs ? `Next automatic poll ${fmtExact(nextPollTs)}` : null,
+    `Timer runs every ${pollIntervalMin} min`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -468,28 +504,33 @@ export default function App() {
             <AgyLogo className="h-[18px] w-[18px] shrink-0 text-foreground" />
             <h1 className="text-sm font-semibold tracking-tight text-foreground">Antigravity</h1>
             {data && (
-              <>
-                <span className="text-border" aria-hidden="true">
-                  /
+              <p
+                title={statusTooltip}
+                className={cn(
+                  "flex items-center gap-1.5 truncate text-xs tnum",
+                  isError || freshness === "dead"
+                    ? "text-red-600 dark:text-red-400"
+                    : freshness === "stale"
+                      ? "text-amber-700 dark:text-amber-400"
+                      : "text-muted-foreground"
+                )}
+              >
+                <span
+                  className={cn("h-1.5 w-1.5 shrink-0 rounded-full", statusDotColor)}
+                  aria-hidden="true"
+                />
+                <span className="truncate" role="status">
+                  {statusText}
                 </span>
-                <p
-                  className={cn(
-                    "flex items-center gap-1.5 truncate text-xs tnum",
-                    isError || freshness === "dead"
-                      ? "text-red-600 dark:text-red-400"
-                      : freshness === "stale"
-                        ? "text-amber-700 dark:text-amber-400"
-                        : "text-muted-foreground"
-                  )}
-                >
-                  <span
-                    className={cn("h-1.5 w-1.5 shrink-0 rounded-full", statusDotColor)}
-                    role="status"
-                    aria-label={statusText}
-                  />
-                  <span className="truncate">{statusText}</span>
-                </p>
-              </>
+                {nextPollText && (
+                  <>
+                    <span aria-hidden="true" className="text-border">
+                      ·
+                    </span>
+                    <span className="shrink-0">{nextPollText}</span>
+                  </>
+                )}
+              </p>
             )}
           </div>
 

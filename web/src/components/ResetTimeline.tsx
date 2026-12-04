@@ -3,6 +3,7 @@ import {
   fmtDelta,
   formatResetClock,
   shortEmail,
+  tzShortLabel,
   type TzConfig,
 } from "@/lib/format";
 import { ModelGlyph } from "@/components/ModelGlyph";
@@ -54,6 +55,12 @@ export function ResetTimeline({
             Reset Schedule
           </h2>
           <span className="text-xs text-muted-foreground tnum">{rangeLabel}</span>
+          <span
+            className="text-[11px] text-muted-foreground tnum"
+            title={`All clock times are shown in ${tz.iana ?? tzShortLabel(tz)}`}
+          >
+            · {tzShortLabel(tz)}
+          </span>
         </div>
         <div className="flex items-center gap-4 text-[11px] text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">

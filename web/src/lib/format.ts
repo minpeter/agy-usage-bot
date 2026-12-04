@@ -497,3 +497,22 @@ export function formatCopySummary(accounts: AccountUsage[], nowSec: number, tz: 
     })
     .join("\n\n");
 }
+
+/**
+ * Compact zone label for headers: "Asia/Seoul" -> "Seoul", "UTC" -> "UTC",
+ * fixed offsets -> "UTC+9". Full IANA names stay available in tooltips.
+ */
+export function tzShortLabel(tz: TzConfig): string {
+  if (tz.iana) {
+    if (tz.iana === "UTC" || tz.iana === "Etc/UTC") return "UTC";
+    const city = tz.iana.split("/").pop();
+    return city ? city.replace(/_/g, " ") : tz.iana;
+  }
+  const off = tz.offsetMin ?? 0;
+  if (off === 0) return "UTC";
+  const sign = off > 0 ? "+" : "-";
+  const abs = Math.abs(off);
+  const h = Math.floor(abs / 60);
+  const m = abs % 60;
+  return `UTC${sign}${h}${m ? `:${String(m).padStart(2, "0")}` : ""}`;
+}

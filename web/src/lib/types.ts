@@ -45,6 +45,10 @@ export interface UsagePayload {
   tz: string;
   tz_iana?: string | null;
   tz_offset_min?: number;
+  /** Minutes between automatic polls (mirrors the systemd timer). */
+  poll_interval_min?: number;
+  /** Next scheduled poll, epoch seconds. */
+  next_poll_ts?: number | null;
   refreshing: boolean;
   refresh_cooldown_left: number;
   accounts: AccountUsage[];

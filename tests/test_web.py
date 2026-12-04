@@ -222,6 +222,10 @@ class WebTest(unittest.TestCase):
         data = json.loads(body)
         self.assertEqual(data["tz_iana"], "Asia/Seoul")
         self.assertEqual(data["tz_offset_min"], 540)
+        # Poll cadence is exposed so the dashboard can show when the next sync lands
+        self.assertEqual(data["poll_interval_min"], 30)
+        self.assertGreater(data["next_poll_ts"], data["generated_at"])
+        self.assertEqual(data["next_poll_ts"] % (30 * 60), 0)
         # All 15 upcoming resets returned (no [:12] truncation)
         self.assertEqual(len(data["upcoming_resets"]), 15)
         by_email = {a["email"]: a for a in data["accounts"]}

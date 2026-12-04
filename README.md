@@ -113,6 +113,7 @@ See [`.env.example`](.env.example) for all options:
 | `TZ` | `UTC` | IANA timezone (e.g. `Asia/Seoul`, `America/New_York`) |
 | `TZ_OFFSET` | — | Numeric UTC offset in hours (e.g. `+9`, `-5`) if `TZ` is unset |
 | `DAILY_HOUR` | `9` | Local hour (`0–23`) for daily summary |
+| `POLL_INTERVAL_MIN` | `30` | Minutes between polls — keep in sync with `agy-usage-poll.timer`; the dashboard shows the next sync from this |
 | `WEB_HOST` | `127.0.0.1` | Web dashboard bind address (`0.0.0.0` for LAN) |
 | `WEB_PORT` | `8787` | Web dashboard port |
 | `WEB_BASIC_AUTH` | — | Optional `user:password` HTTP Basic Auth |
