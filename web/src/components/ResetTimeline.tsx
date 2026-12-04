@@ -63,6 +63,13 @@ export function ResetTimeline({
             <span className="h-1.5 w-1.5 rotate-45 rounded-[1px] bg-foreground/85" aria-hidden="true" />
             <span>Claude·GPT</span>
           </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className="h-2.5 w-3.5 rounded-[2px] bg-foreground/[0.07] ring-1 ring-inset ring-border"
+              aria-hidden="true"
+            />
+            <span>Weekend</span>
+          </span>
           <span className="hidden sm:inline-flex items-center gap-1.5">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400" aria-hidden="true" />
             <span>Full recovery</span>
@@ -114,6 +121,15 @@ export function ResetTimeline({
             >
               <div />
               <div className="relative h-full">
+                {bands.map((band) =>
+                  band.isWeekend ? (
+                    <span
+                      key={`${band.key}-weekend`}
+                      className="absolute inset-y-0 bg-foreground/[0.028] dark:bg-foreground/[0.038]"
+                      style={{ left: `${band.leftPct}%`, width: `${band.widthPct}%` }}
+                    />
+                  ) : null
+                )}
                 {bands.map((band, idx) => (
                   <span
                     key={band.key}
@@ -136,8 +152,12 @@ export function ResetTimeline({
                   <span
                     key={band.key}
                     className={cn(
-                      "absolute top-0 truncate text-center leading-4",
-                      band.isToday ? "font-medium text-foreground" : "text-muted-foreground/80"
+                      "absolute top-0 truncate rounded-[3px] py-0.5 text-center leading-4",
+                      band.isToday
+                        ? "font-medium text-foreground"
+                        : band.isWeekend
+                          ? "bg-foreground/[0.05] text-muted-foreground"
+                          : "text-muted-foreground/80"
                     )}
                     style={{ left: `${band.leftPct}%`, width: `${band.widthPct}%` }}
                   >

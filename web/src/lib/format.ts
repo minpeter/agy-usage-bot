@@ -162,6 +162,7 @@ export interface CalendarBand {
   leftPct: number;
   widthPct: number;
   isToday: boolean;
+  isWeekend: boolean;
 }
 
 /**
@@ -210,6 +211,7 @@ export function buildMidnightCalendar(nowSec: number, tz: TzConfig): {
       leftPct,
       widthPct,
       isToday: i === 0,
+      isWeekend: midnights[i].weekday === "Sat" || midnights[i].weekday === "Sun",
     });
   }
 

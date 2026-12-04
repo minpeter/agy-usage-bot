@@ -54,6 +54,30 @@ describe("buildMidnightCalendar", () => {
     expect(thuReset).toBeLessThanOrEqual(thuBand.endTs);
   });
 
+  test("flags only Sat/Sun bands as weekend in Asia/Seoul", () => {
+    // 2026-12-03 is a Thursday, so the 8 visible bands run Thu 3 .. Thu 10
+    const nowSec = Math.floor(Date.UTC(2026, 11, 3, 10, 30, 0) / 1000);
+    const cal = buildMidnightCalendar(nowSec, { iana: "Asia/Seoul", offsetMin: 540 });
+    const weekend = cal.bands.filter((b) => b.isWeekend).map((b) => b.label);
+
+    expect(weekend).toEqual(["Sat 5", "Sun 6"]);
+    expect(cal.bands[0].isWeekend).toBe(false);
+    expect(cal.bands[cal.bands.length - 1].isWeekend).toBe(false);
+  });
+
+  test("treats a weekend 'Today' band as weekend without breaking the Today label", () => {
+    // 2026-12-05 12:00 KST is a Saturday
+    const nowSec = Math.floor(Date.UTC(2026, 11, 5, 3, 0, 0) / 1000);
+    const cal = buildMidnightCalendar(nowSec, { iana: "Asia/Seoul", offsetMin: 540 });
+
+    expect(cal.bands[0].label).toBe("Today");
+    expect(cal.bands[0].isToday).toBe(true);
+    expect(cal.bands[0].isWeekend).toBe(true);
+    expect(cal.bands[1].label).toBe("Sun 6");
+    expect(cal.bands[1].isWeekend).toBe(true);
+    expect(cal.bands[2].isWeekend).toBe(false);
+  });
+
   test("handles DST spring-forward (23h day) in America/New_York with zero skipped dates", () => {
     // 2026-03-07 12:00 EST (UTC-5) = 2026-03-07 17:00 UTC; DST starts Sun 2026-03-08 02:00
     const nowSec = Math.floor(Date.UTC(2026, 2, 7, 17, 0, 0) / 1000);
