@@ -3,6 +3,8 @@ import type { AccountUsage } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function StatusDot({ status }: { status: AccountUsage["status"] }) {
+  // Red is reserved for real failures (auth/fetch). "Exhausted" is a normal resting state,
+  // so it reads as a hollow neutral ring instead of a standing alarm.
   const dot =
     status === "ok"
       ? "bg-emerald-600 dark:bg-emerald-500"
@@ -10,12 +12,18 @@ export function StatusDot({ status }: { status: AccountUsage["status"] }) {
         ? "bg-amber-600 dark:bg-amber-500"
         : status === "pending"
           ? "bg-zinc-400 dark:bg-zinc-500"
-          : "bg-red-600 dark:bg-red-500";
+          : status === "error"
+            ? "bg-red-600 dark:bg-red-500"
+            : "border border-zinc-400 bg-transparent dark:border-zinc-600";
   return (
     <span
       className={cn(
         "inline-flex items-center gap-1.5 text-xs font-medium",
-        status === "ok" ? "text-foreground" : "text-muted-foreground"
+        status === "ok"
+          ? "text-foreground"
+          : status === "error"
+            ? "text-red-700 dark:text-red-400"
+            : "text-muted-foreground"
       )}
     >
       <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dot)} aria-hidden="true" />
@@ -58,7 +66,7 @@ export function QuotaBar({
             style={{ width: `${Math.max(3, pct)}%` }}
           />
         ) : (
-          <div className="h-full w-1 rounded-full bg-red-600/75 dark:bg-red-500/70" />
+          <div className={cn("h-full w-1 rounded-full", barTone(0))} />
         )}
       </div>
       {showMarker && (

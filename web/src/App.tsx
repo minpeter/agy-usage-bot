@@ -27,6 +27,7 @@ import {
   accountScore,
   allShareDomain,
   bucketSortScore,
+  burnLabel,
   computePoolStats,
   earliestResetTs,
   evaluateForecast,
@@ -40,6 +41,7 @@ import {
   splitEmail,
   syncFreshness,
   textTone,
+  usageVerdict,
   type TzConfig,
   windowLabelEn,
 } from "@/lib/format";
@@ -102,9 +104,12 @@ function BucketRow({
       <div className="space-y-0.5">
         <div className="flex items-center justify-between text-xs">
           {!hideLabel && <span className="text-muted-foreground">{label}</span>}
-          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+          <span
+            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+            title="This window unlocks on its own once the weekly quota resets"
+          >
             <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-            Locked
+            After weekly reset
           </span>
         </div>
         <DisabledTrack size={isWeekly ? "primary" : "secondary"} />
@@ -124,7 +129,7 @@ function BucketRow({
             <span
               className={cn(
                 "text-xs",
-                isWeekly ? "font-medium text-muted-foreground" : "text-muted-foreground/80"
+                isWeekly ? "font-medium text-muted-foreground" : "text-muted-foreground"
               )}
             >
               {label}
@@ -146,7 +151,7 @@ function BucketRow({
                 urgent ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground"
               )}
             >
-              {bucket.rate}
+              {burnLabel(bucket.rate)}
             </span>
           )}
         </div>
@@ -174,10 +179,10 @@ function BucketRow({
             <span
               className={cn(
                 "shrink-0 font-mono",
-                urgent ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground/85"
+                urgent ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground"
               )}
             >
-              {bucket.rate}
+              {burnLabel(bucket.rate)}
             </span>
           )}
         </div>
@@ -376,6 +381,12 @@ export default function App() {
   const activeAccounts = useMemo(() => filtered.filter((a) => a.status !== "exhausted"), [filtered]);
   const exhaustedAccounts = useMemo(() => filtered.filter((a) => a.status === "exhausted"), [filtered]);
 
+  // Hero verdict: does the recommended account hold until its next reset?
+  const verdict = useMemo(
+    () => usageVerdict(pool.bestAccount, nowSec, tz),
+    [pool.bestAccount, nowSec, tz]
+  );
+
   const handleCopyEmail = async (e: React.MouseEvent, email: string) => {
     e.stopPropagation();
     const ok = await copyText(email);
@@ -482,11 +493,13 @@ export default function App() {
           </div>
         </header>
 
-        {/* Open-Canvas Focal Overview — big calm typography, zero duplicate bars or boxes */}
+        {/* Open-Canvas Focal Overview — one sentence verdict, then readable pool counts */}
         {data && (
           <section className="flex flex-col justify-between gap-5 border-b border-border pb-5 md:flex-row md:items-end">
             <div className="min-w-0">
-              <div className="text-xs text-muted-foreground">Recommended</div>
+              <div className="text-xs text-muted-foreground">
+                {pool.bestAccount ? "Use now" : "Nothing left"}
+              </div>
               {pool.bestAccount ? (
                 <div className="mt-1.5 flex items-center gap-2">
                   <button
@@ -499,7 +512,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={(e) => handleCopyEmail(e, pool.bestAccount!.email)}
-                    className="rounded-md p-1.5 text-muted-foreground/65 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+                    className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
                     aria-label={`Copy ${pool.bestAccount.email}`}
                     title="Copy email"
                   >
@@ -511,30 +524,43 @@ export default function App() {
                   All exhausted
                 </div>
               )}
-              <p className="mt-2 text-xs text-muted-foreground tnum">
-                {pool.active} of {pool.total} accounts active
-                {pool.exhausted > 0 ? ` · ${pool.exhausted} exhausted` : ""}
+              <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tnum">
+                <span
+                  className={cn(
+                    "font-medium",
+                    verdict.urgent ? "text-amber-700 dark:text-amber-400" : "text-foreground"
+                  )}
+                >
+                  {verdict.text}
+                </span>
+                <span aria-hidden="true" className="text-border">
+                  ·
+                </span>
+                <span className="text-muted-foreground">
+                  {pool.active} of {pool.total} usable
+                  {pool.exhausted > 0 ? ` · ${pool.exhausted} exhausted` : ""}
+                </span>
               </p>
             </div>
 
             <div className="flex flex-wrap items-end gap-x-8 gap-y-4 sm:gap-x-10">
               <div>
-                <div className="text-xs text-muted-foreground">Gemini pool</div>
+                <div className="text-xs text-muted-foreground">Gemini</div>
                 <div className="mt-1 flex items-baseline gap-1 tnum">
                   <span className="text-xl font-semibold tracking-[-0.02em] text-foreground">
-                    {pool.gemini.sumQuotas.toFixed(1)}
+                    {pool.gemini.usable}
                   </span>
-                  <span className="text-xs text-muted-foreground">/ {pool.gemini.totalQuotas}</span>
+                  <span className="text-xs text-muted-foreground">/ {pool.gemini.totalQuotas} usable</span>
                 </div>
               </div>
 
               <div>
-                <div className="text-xs text-muted-foreground">Claude·GPT pool</div>
+                <div className="text-xs text-muted-foreground">Claude·GPT</div>
                 <div className="mt-1 flex items-baseline gap-1 tnum">
                   <span className="text-xl font-semibold tracking-[-0.02em] text-foreground">
-                    {pool.claude.sumQuotas.toFixed(1)}
+                    {pool.claude.usable}
                   </span>
-                  <span className="text-xs text-muted-foreground">/ {pool.claude.totalQuotas}</span>
+                  <span className="text-xs text-muted-foreground">/ {pool.claude.totalQuotas} usable</span>
                 </div>
               </div>
 
@@ -780,7 +806,7 @@ export default function App() {
                           <span className="font-medium text-foreground">
                             {formatResetClock(soonest.ts, nowSec, tz)}
                           </span>{" "}
-                          <span className="text-muted-foreground/80">
+                          <span className="text-muted-foreground">
                             · {soonest.group} · {fmtDelta(soonest.ts - nowSec)}
                           </span>
                         </span>

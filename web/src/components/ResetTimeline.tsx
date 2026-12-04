@@ -52,7 +52,7 @@ export function ResetTimeline({
           <h2 className="text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
             Reset Schedule
           </h2>
-          <span className="text-xs text-muted-foreground/75 tnum">{rangeLabel}</span>
+          <span className="text-xs text-muted-foreground tnum">{rangeLabel}</span>
         </div>
         <div className="flex items-center gap-4 text-[11px] text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
@@ -80,32 +80,50 @@ export function ResetTimeline({
       <div className="border-t border-border">
         {/* Quiet inline 5h strip — borderless, zero shaded grey bar */}
         {shortTerm.length > 0 && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border py-2.5 text-xs">
             <span className="w-[144px] shrink-0 text-[11px] text-muted-foreground">
               5h windows{sharedShortAccount ? ` · ${shortEmail(sharedShortAccount)}` : ""}
             </span>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              {shortTerm.map((item, idx) => (
-                <div key={`${item.email}-${item.group}-5h`} className="inline-flex items-center gap-3">
-                  {idx > 0 && <span className="h-3 w-px bg-border" aria-hidden="true" />}
-                  <button
-                    type="button"
-                    onClick={() => onSelectAccount(item.email)}
-                    className="inline-flex items-baseline gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
-                  >
-                    {!sharedShortAccount && (
-                      <span className="font-medium text-foreground">{shortEmail(item.email)}</span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              {shortTerm.map((item, idx) => {
+                const secsLeft = item.reset_ts - nowSec;
+                const imminent = secsLeft > 0 && secsLeft < 2 * 3600;
+                return (
+                  <div key={`${item.email}-${item.group}-5h`} className="inline-flex items-center gap-3">
+                    {idx > 0 && !imminent && (
+                      <span className="h-3 w-px bg-border" aria-hidden="true" />
                     )}
-                    <span className="text-muted-foreground">{item.group}</span>
-                    <span className="font-medium text-foreground tnum">
-                      {formatResetClock(item.reset_ts, nowSec, tz)}
-                    </span>
-                    <span className="text-[11px] text-muted-foreground/80 tnum">
-                      {fmtDelta(item.reset_ts - nowSec)}
-                    </span>
-                  </button>
-                </div>
-              ))}
+                    <button
+                      type="button"
+                      onClick={() => onSelectAccount(item.email)}
+                      className={cn(
+                        "inline-flex items-baseline gap-1.5 rounded px-1 py-0.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer",
+                        imminent
+                          ? "bg-amber-500/10 px-1.5 ring-1 ring-inset ring-amber-500/30 hover:bg-amber-500/15"
+                          : "hover:bg-accent"
+                      )}
+                    >
+                      {!sharedShortAccount && (
+                        <span className="font-medium text-foreground">{shortEmail(item.email)}</span>
+                      )}
+                      <span className="text-muted-foreground">{item.group}</span>
+                      <span className="font-medium text-foreground tnum">
+                        {formatResetClock(item.reset_ts, nowSec, tz)}
+                      </span>
+                      <span
+                        className={cn(
+                          "text-[11px] tnum",
+                          imminent
+                            ? "font-medium text-amber-700 dark:text-amber-400"
+                            : "text-muted-foreground"
+                        )}
+                      >
+                        {fmtDelta(item.reset_ts - nowSec)}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -116,7 +134,7 @@ export function ResetTimeline({
           <div className="relative">
             {/* Continuous full-height vertical midnight gridlines across header + all lanes */}
             <div
-              className="pointer-events-none absolute inset-0 hidden md:grid md:grid-cols-[144px_1fr_168px] md:gap-6"
+              className="pointer-events-none absolute inset-0 hidden md:grid md:grid-cols-[144px_1fr_150px] md:gap-5"
               aria-hidden="true"
             >
               <div />
@@ -125,7 +143,7 @@ export function ResetTimeline({
                   band.isWeekend ? (
                     <span
                       key={`${band.key}-weekend`}
-                      className="absolute inset-y-0 bg-foreground/[0.028] dark:bg-foreground/[0.038]"
+                      className="absolute inset-y-0 bg-foreground/[0.028] dark:bg-foreground/[0.055]"
                       style={{ left: `${band.leftPct}%`, width: `${band.widthPct}%` }}
                     />
                   ) : null
@@ -144,10 +162,30 @@ export function ResetTimeline({
               <div />
             </div>
 
+            {/* Compact day strip for narrow screens (the rail below stays visible) */}
+            <div className="relative h-4 border-b border-border/60 pb-1.5 text-[11px] text-muted-foreground tnum md:hidden">
+              {bands.map((band) => (
+                <span
+                  key={`m-${band.key}`}
+                  className={cn(
+                    "absolute top-0 truncate rounded-[3px] text-center leading-4",
+                    band.isToday
+                      ? "font-medium text-foreground"
+                      : band.isWeekend
+                        ? "bg-foreground/[0.05] text-muted-foreground"
+                        : "text-muted-foreground"
+                  )}
+                  style={{ left: `${band.leftPct}%`, width: `${band.widthPct}%` }}
+                >
+                  {band.widthPct >= 9 ? band.label : ""}
+                </span>
+              ))}
+            </div>
+
             {/* Day-column header */}
-            <div className="hidden border-b border-border/60 py-2 md:grid md:grid-cols-[144px_1fr_168px] md:items-center md:gap-6">
-              <span className="text-[11px] text-muted-foreground/80">Account</span>
-              <div className="relative h-4 text-[11px] text-muted-foreground/80 tnum">
+            <div className="hidden border-b border-border/60 py-2 md:grid md:grid-cols-[144px_1fr_150px] md:items-center md:gap-5">
+              <span className="text-[11px] text-muted-foreground">Account</span>
+              <div className="relative h-4 text-[11px] text-muted-foreground tnum">
                 {bands.map((band) => (
                   <span
                     key={band.key}
@@ -157,7 +195,7 @@ export function ResetTimeline({
                         ? "font-medium text-foreground"
                         : band.isWeekend
                           ? "bg-foreground/[0.05] text-muted-foreground"
-                          : "text-muted-foreground/80"
+                          : "text-muted-foreground"
                     )}
                     style={{ left: `${band.leftPct}%`, width: `${band.widthPct}%` }}
                   >
@@ -165,7 +203,7 @@ export function ResetTimeline({
                   </span>
                 ))}
               </div>
-              <span className="text-right text-[11px] text-muted-foreground/80">Weekly resets</span>
+              <span className="text-right text-[11px] text-muted-foreground">Reset time</span>
             </div>
 
             {/* Swimlanes */}
@@ -178,7 +216,7 @@ export function ResetTimeline({
                     key={email}
                     type="button"
                     onClick={() => onSelectAccount(email)}
-                    className="group relative -mx-2 grid w-[calc(100%+1rem)] cursor-pointer grid-cols-1 gap-2 rounded-lg px-2 py-3 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:grid-cols-[144px_1fr_168px] md:items-center md:gap-6"
+                    className="group relative -mx-2 grid w-[calc(100%+1rem)] cursor-pointer grid-cols-1 gap-2 rounded-lg px-2 py-3 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:grid-cols-[144px_1fr_150px] md:items-center md:gap-5"
                   >
                     {/* Account label */}
                     <div className="min-w-0">
@@ -190,15 +228,27 @@ export function ResetTimeline({
                           "mt-0.5 text-[11px]",
                           anyFullRecovery
                             ? "text-emerald-700 dark:text-emerald-400/90"
-                            : "text-muted-foreground/80"
+                            : "text-muted-foreground"
                         )}
                       >
                         {anyFullRecovery ? "+100% recovery" : "Weekly refresh"}
                       </div>
                     </div>
 
-                    {/* Clean horizontal timeline rail over continuous vertical grid */}
-                    <div className="relative hidden h-6 items-center md:flex">
+                    {/* Clean horizontal timeline rail over continuous vertical grid (always visible, shrinks on mobile) */}
+                    <div className="relative flex h-4 items-center md:h-6">
+                      {/* Narrow screens lose the absolute gridline overlay, so draw day separators in-rail */}
+                      <div className="absolute inset-0 md:hidden" aria-hidden="true">
+                        {bands.map((band, idx) =>
+                          idx === 0 ? null : (
+                            <span
+                              key={`sep-${band.key}`}
+                              className="absolute inset-y-0 border-l border-border/60"
+                              style={{ left: `${band.leftPct}%` }}
+                            />
+                          )
+                        )}
+                      </div>
                       <div className="relative h-px w-full bg-border">
                         <span
                           className="absolute left-0 top-1/2 h-2 w-px -translate-y-1/2 bg-muted-foreground/50"
@@ -237,7 +287,7 @@ export function ResetTimeline({
                       </div>
                     </div>
 
-                    {/* Aligned 3-column schedule matching marker shape */}
+                    {/* Exact reset times — glyph carries the model, so no repeated group names */}
                     <div className="space-y-1 text-[11px] tnum">
                       {events.map((ev) => {
                         const isClaude = ev.group.toLowerCase().includes("claude");
@@ -245,19 +295,22 @@ export function ResetTimeline({
                         return (
                           <div
                             key={`${ev.group}-${ev.window}`}
-                            className="grid grid-cols-[10px_1fr_auto] items-center gap-2"
+                            className="grid grid-cols-[8px_auto_1fr] items-center gap-1.5"
+                            title={`${ev.group} weekly · ${ev.pct}% → 100%`}
                           >
                             <span
                               className={cn(
-                                "mx-auto h-1.5 w-1.5",
+                                "h-1.5 w-1.5",
                                 isClaude ? "rotate-45 rounded-[1px]" : "rounded-full",
-                                recoversFull ? "bg-emerald-600 dark:bg-emerald-400" : "bg-foreground/80"
+                                recoversFull ? "bg-emerald-600 dark:bg-emerald-400" : "bg-foreground"
                               )}
                               aria-hidden="true"
                             />
-                            <span className="truncate text-muted-foreground">{ev.group}</span>
-                            <span className="text-right font-medium text-foreground">
+                            <span className="font-medium text-foreground">
                               {formatResetClock(ev.reset_ts, nowSec, tz)}
+                            </span>
+                            <span className="text-right text-muted-foreground">
+                              {fmtDelta(ev.reset_ts - nowSec)}
                             </span>
                           </div>
                         );

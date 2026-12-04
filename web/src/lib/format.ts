@@ -332,7 +332,7 @@ export function evaluateForecast(
   if (projectedLeft > 0) {
     return {
       urgent: false,
-      summary: `~${projectedLeft}% left at reset`,
+      summary: `Est. ${projectedLeft}% left at reset`,
     };
   }
   const secsUntilEmpty = Math.max(60, (bucket.pct / ratePerHr) * 3600);
@@ -340,13 +340,15 @@ export function evaluateForecast(
   const earlySecs = Math.max(60, secsToReset - secsUntilEmpty);
   return {
     urgent: true,
-    summary: `Depletes ${formatResetClock(emptyTs, nowSec, tz)} — ${fmtDeltaCompact(earlySecs)} early`,
+    summary: `Runs out ${formatResetClock(emptyTs, nowSec, tz)} — ${fmtDeltaCompact(earlySecs)} before reset`,
   };
 }
 
 export interface PoolModelSummary {
   sumQuotas: number;
   totalQuotas: number;
+  /** Accounts with any weekly quota left for this model (pct > 0). */
+  usable: number;
   active5hAvgPct: number | null;
   segments: { email: string; pct: number; status: AccountUsage["status"] }[];
 }
@@ -359,6 +361,7 @@ export function computePoolStats(accounts: AccountUsage[]) {
 
   const buildModel = (key: "gemini" | "claude"): PoolModelSummary => {
     let sumRem = 0;
+    let usable = 0;
     let active5hCount = 0;
     let active5hSum = 0;
     const segments: PoolModelSummary["segments"] = [];
@@ -366,6 +369,7 @@ export function computePoolStats(accounts: AccountUsage[]) {
       const wk = findBucket(acc, key, "weekly");
       const b5 = findBucket(acc, key, "5h");
       const pct = wk && !wk.disabled ? wk.pct : 0;
+      if (pct > 0) usable++;
       sumRem += pct / 100;
       if (b5 && !b5.disabled) {
         active5hCount++;
@@ -376,6 +380,7 @@ export function computePoolStats(accounts: AccountUsage[]) {
     return {
       sumQuotas: Math.round(sumRem * 10) / 10,
       totalQuotas: accounts.length,
+      usable,
       active5hAvgPct: active5hCount > 0 ? Math.round(active5hSum / active5hCount) : null,
       segments,
     };
@@ -407,7 +412,63 @@ export function computePoolStats(accounts: AccountUsage[]) {
 export function barTone(pct: number): string {
   if (pct >= 20) return "bg-zinc-900 dark:bg-zinc-200";
   if (pct > 0) return "bg-amber-600 dark:bg-amber-500";
-  return "bg-red-600/75 dark:bg-red-500/70";
+  // Empty is a normal resting state, not an alarm — red is reserved for fetch/auth errors.
+  return "bg-zinc-400 dark:bg-zinc-600";
+}
+
+/** "-6.7%/h" -> "Burn 6.7%/h" so the sign is never mistaken for remaining quota. */
+export function burnLabel(rate: string | null | undefined): string | null {
+  if (!rate) return null;
+  const m = rate.trim().match(/^([+-]?)([\d.]+)%\/([hd])$/);
+  if (!m) return rate;
+  return `Burn ${m[2]}%/${m[3]}`;
+}
+
+/**
+ * One-sentence answer to "can I use this account right now?" for the hero.
+ * Looks at the tightest still-usable weekly bucket of the recommended account.
+ */
+export function usageVerdict(
+  acc: AccountUsage | null,
+  nowSec: number,
+  tz: TzConfig
+): { text: string; urgent: boolean } {
+  if (!acc) return { text: "No weekly quota left on any account — waiting for a reset", urgent: true };
+
+  const weekly = acc.groups
+    .flatMap((g) => g.buckets)
+    .filter((b) => b.window === "weekly" && !b.disabled && b.pct > 0)
+    .sort((a, b) => a.pct - b.pct);
+
+  if (weekly.length === 0) {
+    return { text: "No weekly quota left — waiting for a reset", urgent: true };
+  }
+
+  const tightest = weekly[0];
+  const forecast = evaluateForecast(tightest, nowSec, tz);
+  if (forecast) {
+    // Deliberately timestamp-free: the account card below owns the exact clock time,
+    // so the hero states the verdict instead of repeating the same string twice.
+    if (forecast.urgent) {
+      const m = forecast.summary.match(/— (.+) before reset$/);
+      return {
+        text: m ? `Runs out ${m[1]} before reset` : forecast.summary,
+        urgent: true,
+      };
+    }
+    const left = forecast.summary.match(/Est\. (\d+)% left at reset/);
+    return {
+      text: left ? `Clears reset with ~${left[1]}% to spare` : forecast.summary,
+      urgent: false,
+    };
+  }
+  if (tightest.reset_ts) {
+    return {
+      text: `Holds until reset ${formatResetClock(tightest.reset_ts, nowSec, tz)}`,
+      urgent: false,
+    };
+  }
+  return { text: "No reset scheduled", urgent: false };
 }
 
 export function textTone(pct: number): string {

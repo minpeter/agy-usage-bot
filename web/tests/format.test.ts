@@ -2,12 +2,14 @@ import { describe, expect, test } from "bun:test";
 import {
   allShareDomain,
   buildMidnightCalendar,
+  burnLabel,
   computePoolStats,
   evaluateForecast,
   fmtDelta,
   formatResetClock,
   pacingTargetPct,
   syncFreshness,
+  usageVerdict,
 } from "../src/lib/format";
 import type { AccountUsage, Bucket } from "../src/lib/types";
 
@@ -146,8 +148,8 @@ describe("evaluateForecast", () => {
     const bucket = makeBucket({ pct: 60, remaining: 0.6, reset_ts: resetTs, rate_pct_per_hour: 1.0 });
     const res = evaluateForecast(bucket, nowSec, tz);
     expect(res?.urgent).toBe(true);
-    expect(res?.summary).toContain("Depletes");
-    expect(res?.summary).toContain("2d 12h early");
+    expect(res?.summary).toContain("Runs out");
+    expect(res?.summary).toContain("2d 12h before reset");
   });
 
   test("shows projected remaining percentage when pace clears reset safely", () => {
@@ -162,7 +164,7 @@ describe("evaluateForecast", () => {
       rate_pct_per_hour: 5.0,
     });
     const res = evaluateForecast(bucket, nowSec, tz);
-    expect(res).toEqual({ urgent: false, summary: "~80% left at reset" });
+    expect(res).toEqual({ urgent: false, summary: "Est. 80% left at reset" });
   });
 
   test("falls back to parsing legacy %/d string rate when numeric field is absent", () => {
@@ -170,7 +172,7 @@ describe("evaluateForecast", () => {
     const resetTs = nowSec + 2 * 86400;
     const bucket = makeBucket({ pct: 80, remaining: 0.8, reset_ts: resetTs, rate: "-12%/d" });
     const res = evaluateForecast(bucket, nowSec, tz);
-    expect(res).toEqual({ urgent: false, summary: "~56% left at reset" });
+    expect(res).toEqual({ urgent: false, summary: "Est. 56% left at reset" });
   });
 
   test("handles passed reset timestamps cleanly", () => {
@@ -234,8 +236,84 @@ describe("pool stats & helpers", () => {
     expect(stats.bestEmail).toBe("alice@gmail.com");
     expect(stats.gemini.sumQuotas).toBe(0.8);
     expect(stats.gemini.totalQuotas).toBe(2);
+    expect(stats.gemini.usable).toBe(1);
     expect(stats.claude.sumQuotas).toBe(0.7);
+    expect(stats.claude.usable).toBe(1);
     expect(allShareDomain(accs)).toBe(true);
+
+    // A model with no remaining weekly quota on any account reports 0 usable
+    expect(computePoolStats(accs.filter((a) => a.email === "bob@gmail.com")).gemini.usable).toBe(0);
+  });
+
+  test("burnLabel turns a signed rate into unambiguous copy", () => {
+    expect(burnLabel("-6.7%/h")).toBe("Burn 6.7%/h");
+    expect(burnLabel("-12%/d")).toBe("Burn 12%/d");
+    expect(burnLabel("5%/h")).toBe("Burn 5%/h");
+    expect(burnLabel(null)).toBeNull();
+    expect(burnLabel(undefined)).toBeNull();
+    expect(burnLabel("unparsed")).toBe("unparsed");
+  });
+
+  test("usageVerdict answers whether the recommended account holds until reset", () => {
+    const nowSec = Math.floor(Date.UTC(2026, 11, 3, 10, 0, 0) / 1000);
+    const tz2 = { iana: "Asia/Seoul", offsetMin: 540 };
+
+    // Tightest usable weekly bucket drives the sentence
+    const risky: AccountUsage = {
+      email: "alice@gmail.com",
+      status: "low",
+      fail_streak: 0,
+      last_seen: 1000,
+      last_post: 1000,
+      groups: [
+        {
+          name: "Gemini",
+          buckets: [
+            makeBucket({
+              id: "g-w",
+              window: "weekly",
+              pct: 20,
+              remaining: 0.2,
+              reset_ts: nowSec + 5 * 86400,
+              rate_pct_per_hour: 1.0,
+            }),
+          ],
+        },
+        {
+          name: "Claude·GPT",
+          buckets: [makeBucket({ id: "c-w", window: "weekly", pct: 0, remaining: 0 })],
+        },
+      ],
+    };
+    const urgent = usageVerdict(risky, nowSec, tz2);
+    expect(urgent.urgent).toBe(true);
+    expect(urgent.text).toBe("Runs out 4d 4h before reset");
+
+    // Safe pace reports the projected remainder instead
+    const safe: AccountUsage = {
+      ...risky,
+      groups: [
+        {
+          name: "Gemini",
+          buckets: [
+            makeBucket({
+              id: "g-w",
+              window: "weekly",
+              pct: 90,
+              remaining: 0.9,
+              reset_ts: nowSec + 2 * 3600,
+              rate_pct_per_hour: 5.0,
+            }),
+          ],
+        },
+      ],
+    };
+    expect(usageVerdict(safe, nowSec, tz2)).toEqual({ text: "Clears reset with ~80% to spare", urgent: false });
+
+    // Nothing usable left
+    const empty = usageVerdict(null, nowSec, tz2);
+    expect(empty.urgent).toBe(true);
+    expect(empty.text).toContain("No weekly quota left");
   });
 
   test("syncFreshness, fmtDelta, and pacingTargetPct behave accurately", () => {
