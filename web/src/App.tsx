@@ -99,11 +99,59 @@ function BucketRow({
   const isWeekly = bucket.window === "weekly";
   const label = windowLabelEn(bucket.window);
 
+  // Table cells compare many accounts at once, so they carry only the two values
+  // that differ across rows (percent + time left). Burn rate and forecasts live in
+  // the detail dialog; squeezing them in here made the columns collide.
+  if (hideLabel) {
+    if (bucket.disabled) {
+      return (
+        <div
+          className="space-y-1"
+          title="Unlocks on its own once the weekly quota resets"
+        >
+          <div className="flex items-baseline justify-between gap-2 whitespace-nowrap">
+            <span className="inline-flex items-center gap-1 text-[13px] text-muted-foreground">
+              <Lock className="h-2 w-2" aria-hidden="true" />
+              —
+            </span>
+            <span className="text-[11px] text-muted-foreground tnum">
+              {bucket.reset_ts ? fmtDelta(bucket.reset_ts - nowSec) : ""}
+            </span>
+          </div>
+          <DisabledTrack size={isWeekly ? "primary" : "secondary"} />
+        </div>
+      );
+    }
+
+    const cellForecast = evaluateForecast(bucket, nowSec, tz);
+    return (
+      <div
+        className="space-y-1"
+        title={[cellForecast?.summary, burnLabel(bucket.rate)].filter(Boolean).join(" · ") || undefined}
+      >
+        <div className="flex items-baseline justify-between gap-2 whitespace-nowrap">
+          <span className={cn("text-[13px] font-semibold tracking-tight tnum", textTone(bucket.pct))}>
+            {bucket.pct}%
+          </span>
+          <span className="text-[11px] text-muted-foreground tnum">
+            {bucket.reset_ts ? fmtDelta(bucket.reset_ts - nowSec) : "Idle"}
+          </span>
+        </div>
+        <QuotaBar
+          pct={bucket.pct}
+          size={isWeekly ? "primary" : "secondary"}
+          targetPct={pacingTargetPct(bucket.reset_ts, bucket.window, nowSec)}
+          urgent={Boolean(cellForecast?.urgent)}
+        />
+      </div>
+    );
+  }
+
   if (bucket.disabled) {
     return (
       <div className="space-y-0.5">
         <div className="flex items-center justify-between text-xs">
-          {!hideLabel && <span className="text-muted-foreground">{label}</span>}
+          <span className="text-muted-foreground">{label}</span>
           <span
             className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
             title="This window unlocks on its own once the weekly quota resets"
@@ -125,16 +173,14 @@ function BucketRow({
     <div className="space-y-1">
       <div className="flex items-baseline justify-between gap-2">
         <div className="flex items-baseline gap-2 whitespace-nowrap">
-          {!hideLabel && (
-            <span
-              className={cn(
-                "text-xs",
-                isWeekly ? "font-medium text-muted-foreground" : "text-muted-foreground"
-              )}
-            >
-              {label}
-            </span>
-          )}
+          <span
+            className={cn(
+              "text-xs",
+              isWeekly ? "font-medium text-muted-foreground" : "text-muted-foreground"
+            )}
+          >
+            {label}
+          </span>
           <span
             className={cn(
               "font-semibold tracking-tight tnum",
@@ -144,16 +190,6 @@ function BucketRow({
           >
             {bucket.pct}%
           </span>
-          {hideLabel && bucket.rate && (
-            <span
-              className={cn(
-                "font-mono text-[11px] tnum",
-                urgent ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground"
-              )}
-            >
-              {burnLabel(bucket.rate)}
-            </span>
-          )}
         </div>
         <span className="whitespace-nowrap text-[11px] text-muted-foreground tnum">
           {bucket.reset_ts ? fmtDelta(bucket.reset_ts - nowSec) : "Idle"}
@@ -165,7 +201,7 @@ function BucketRow({
         targetPct={targetPct}
         urgent={urgent}
       />
-      {!hideLabel && (forecast || bucket.rate) && (
+      {(forecast || bucket.rate) && (
         <div className="flex items-baseline justify-between gap-2 text-[11px] tnum">
           <span
             className={cn(

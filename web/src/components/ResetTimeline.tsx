@@ -205,7 +205,8 @@ export function ResetTimeline({
             {/* Swimlanes */}
             <div className="divide-y divide-border/60">
               {lanes.map(({ email, events }) => {
-                const anyFullRecovery = events.some((ev) => ev.pct <= 0);
+                const nextEvent = events[0] ?? null;
+                const nextRecoversFull = Boolean(nextEvent && nextEvent.pct <= 0);
 
                 return (
                   <button
@@ -214,20 +215,22 @@ export function ResetTimeline({
                     onClick={() => onSelectAccount(email)}
                     className="group relative -mx-2 grid w-[calc(100%+1rem)] cursor-pointer grid-cols-1 gap-2 rounded-lg px-2 py-3 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:grid-cols-[144px_1fr_150px] md:items-center md:gap-5"
                   >
-                    {/* Account label */}
+                    {/* Account label — the subline carries the next reset's real numbers */}
                     <div className="min-w-0">
                       <div className="truncate text-[13px] font-medium tracking-tight text-foreground">
                         {shortEmail(email)}
                       </div>
                       <div
                         className={cn(
-                          "mt-0.5 text-[11px]",
-                          anyFullRecovery
+                          "mt-0.5 truncate text-[11px] tnum",
+                          nextRecoversFull
                             ? "text-emerald-700 dark:text-emerald-400/90"
                             : "text-muted-foreground"
                         )}
                       >
-                        {anyFullRecovery ? "+100% recovery" : "Weekly refresh"}
+                        {nextEvent
+                          ? `${nextEvent.group} ${nextEvent.pct}% → 100%`
+                          : "No reset scheduled"}
                       </div>
                     </div>
 

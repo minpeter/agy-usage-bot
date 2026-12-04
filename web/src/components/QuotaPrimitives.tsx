@@ -51,7 +51,7 @@ export function QuotaBar({
   urgent?: boolean;
   surface?: "canvas" | "card";
 }) {
-  const showMarker = targetPct !== null && targetPct >= 4 && targetPct <= 96;
+  const showMarker = pct > 0 && targetPct !== null && targetPct >= 4 && targetPct <= 96;
   const ahead = targetPct !== null ? pct >= targetPct : true;
   const barH = size === "primary" ? "h-[5px]" : "h-[3px]";
   const markerH = size === "primary" ? "h-2.5" : "h-2";

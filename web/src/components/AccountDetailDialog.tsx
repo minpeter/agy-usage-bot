@@ -6,6 +6,7 @@ import { Sparkline } from "@/components/Sparkline";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { copyText } from "@/lib/clipboard";
 import {
+  burnLabel,
   evaluateForecast,
   fmtAgo,
   fmtDelta,
@@ -13,6 +14,8 @@ import {
   formatResetClock,
   historyStats,
   pacingTargetPct,
+  shortEmail,
+  splitEmail,
   textTone,
   type TzConfig,
   windowLabelEn,
@@ -37,6 +40,8 @@ export function AccountDetailDialog({
     else toast.error("Clipboard unavailable");
   };
 
+  const [, domain] = account ? splitEmail(account.email) : ["", ""];
+
   return (
     <Dialog open={!!account} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
@@ -53,8 +58,9 @@ export function AccountDetailDialog({
               <div className="min-w-0">
                 <div className="flex items-center gap-2.5">
                   <AgyLogo className="h-4 w-4 shrink-0 text-foreground" />
-                  <DialogTitle className="truncate text-[15px] font-semibold tracking-tight leading-6">
-                    {account.email}
+                  <DialogTitle className="min-w-0 truncate text-[15px] font-semibold tracking-tight leading-6">
+                    {shortEmail(account.email)}
+                    {domain && <span className="font-normal text-muted-foreground">{domain}</span>}
                   </DialogTitle>
                   <StatusDot status={account.status} />
                 </div>
@@ -104,17 +110,12 @@ export function AccountDetailDialog({
                                     className={
                                       isWeekly
                                         ? "text-xs font-medium text-muted-foreground"
-                                        : "text-xs text-muted-foreground/80"
+                                        : "text-xs text-muted-foreground"
                                     }
                                   >
                                     {windowLabelEn(b.window)}
                                   </span>
-                                  {b.disabled ? (
-                                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                                      <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-                                      Locked
-                                    </span>
-                                  ) : (
+                                  {!b.disabled && (
                                     <span
                                       className={`font-semibold tracking-tight tnum ${
                                         isWeekly ? "text-[15px]" : "text-[13px]"
@@ -124,12 +125,17 @@ export function AccountDetailDialog({
                                     </span>
                                   )}
                                 </div>
-                                <span className="text-[11px] text-muted-foreground tnum">
-                                  {b.disabled
-                                    ? "Weekly exhausted"
-                                    : b.reset_ts
-                                      ? `${formatResetClock(b.reset_ts, nowSec, tz)} · ${fmtDelta(b.reset_ts - nowSec)}`
-                                      : "Idle"}
+                                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground tnum">
+                                  {b.disabled ? (
+                                    <>
+                                      <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                                      After weekly reset
+                                    </>
+                                  ) : b.reset_ts ? (
+                                    `${formatResetClock(b.reset_ts, nowSec, tz)} · ${fmtDelta(b.reset_ts - nowSec)}`
+                                  ) : (
+                                    "Idle"
+                                  )}
                                 </span>
                               </div>
 
@@ -161,10 +167,10 @@ export function AccountDetailDialog({
                                       className={`shrink-0 font-mono ${
                                         urgent
                                           ? "font-medium text-amber-700 dark:text-amber-400"
-                                          : "text-muted-foreground/85"
+                                          : "text-muted-foreground"
                                       }`}
                                     >
-                                      {b.rate}
+                                      {burnLabel(b.rate)}
                                     </span>
                                   )}
                                 </div>
@@ -172,7 +178,7 @@ export function AccountDetailDialog({
 
                               {!b.disabled && stats.count >= 2 && (
                                 stats.hasTrend ? (
-                                  <div className="rounded-md bg-muted/45 px-2.5 py-1.5">
+                                  <div className="border-t border-border/60 pt-1.5">
                                     <div className="mb-1 flex items-center justify-between text-[11px] text-muted-foreground tnum">
                                       <span>
                                         Range{" "}
