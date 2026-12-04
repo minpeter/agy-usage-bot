@@ -439,7 +439,7 @@ class BotTest(unittest.TestCase):
         self.assertIn("bob@gmail.com", daily_msg)
 
     def test_multi_account_v1_state_migration_no_duplicate_first_post(self):
-        d1 = self.make_account("alice", "alice@gmail.com")
+        self.make_account("alice", "alice@gmail.com")
         t = utc(2026, 12, 2, 1, 0)  # 10:00 KST
         # Seed legacy single-account v1 state
         self.assertEqual(self.run_bot(SAMPLE, t), 0)
