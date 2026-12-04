@@ -850,6 +850,12 @@ export default function App() {
                       </div>
                     </div>
 
+                    {acc.last_error && (
+                      <p className="mt-2 truncate text-xs text-amber-700 dark:text-amber-400" title={acc.last_error}>
+                        Last error{acc.last_error_at ? ` (${fmtAgo(acc.last_error_at, nowSec)})` : ""}: {acc.last_error}
+                      </p>
+                    )}
+
                     {acc.groups.length === 0 ? (
                       <div className="mt-4 text-xs text-muted-foreground">Awaiting first poll…</div>
                     ) : (
@@ -924,6 +930,11 @@ export default function App() {
                         aria-hidden="true"
                       />
                     </div>
+                    {acc.last_error && (
+                      <p className="w-full truncate text-xs text-amber-700 dark:text-amber-400" title={acc.last_error}>
+                        Last error{acc.last_error_at ? ` (${fmtAgo(acc.last_error_at, nowSec)})` : ""}: {acc.last_error}
+                      </p>
+                    )}
                   </div>
                 );
               })}

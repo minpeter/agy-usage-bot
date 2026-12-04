@@ -168,6 +168,13 @@ For local hot-reload against a running `web.py` instance:
 VITE_API_TARGET=http://127.0.0.1:8787 bun run dev
 ```
 
+## Observability & Docker
+
+- **Prometheus `/metrics`**: Scrapable text exposition endpoint (`agy_up`, `agy_accounts_total`, `agy_quota_remaining_ratio`, `agy_quota_disabled`, `agy_quota_reset_timestamp_seconds`, `agy_quota_burn_rate_pct_per_hour`, `agy_account_fail_streak`, `agy_account_last_seen_timestamp_seconds`). Respects `WEB_BASIC_AUTH` when configured.
+- **Health & Readiness**: `GET /healthz` returns aggregate freshness metadata (`stale`, `accounts`, `accounts_error`, `last_seen_age_secs`); `GET /readyz` returns `503` when the snapshot is stale or all accounts are in error state.
+- **Docker**: Build and run the dashboard with `docker compose up -d` using the included [`Dockerfile`](Dockerfile) and [`compose.yml`](compose.yml).
+- **Security**: See [`SECURITY.md`](SECURITY.md) for credential isolation, redaction, and hardening details.
+
 ## Tests
 
 ```bash

@@ -1,0 +1,13 @@
+services:
+  web:
+    build: .
+    image: agy-usage-bot:latest
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      WEB_HOST: "0.0.0.0"
+      WEB_PORT: "8787"
+    volumes:
+      - /var/lib/agy-usage-bot:/var/lib/agy-usage-bot
+      - /etc/agy-usage-bot/config.env:/etc/agy-usage-bot/config.env:ro

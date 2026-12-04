@@ -24,7 +24,7 @@ ct() { bash -c "$CT_EXEC"; }   # reads script from stdin
 step_ct() {
   need CT_EXEC
   [ -f "$ENV_FILE" ] || die "config env file not found: $ENV_FILE"
-  if ! grep -qE '^(TELEGRAM_BOT_TOKEN|DISCORD_WEBHOOK_URL|SLACK_WEBHOOK_URL)=' "$ENV_FILE"; then
+  if ! grep -qE '^(TELEGRAM_BOT_TOKEN|DISCORD_WEBHOOK_URL|SLACK_WEBHOOK_URL)=.' "$ENV_FILE"; then
     die "$ENV_FILE must define at least one notifier (TELEGRAM_BOT_TOKEN, DISCORD_WEBHOOK_URL, or SLACK_WEBHOOK_URL)"
   fi
   local b64bot b64acc b64web b64env b64dist=""
@@ -131,6 +131,11 @@ Type=oneshot
 User=$AGY_USER
 ExecStart=/opt/agy-usage-bot/poll.sh
 TimeoutStartSec=300
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agy-usage-bot
+MemoryMax=512M
 UNIT
 cat > /etc/systemd/system/agy-usage-poll.timer <<UNIT
 [Unit]
@@ -155,6 +160,11 @@ Wants=network-online.target
 Type=oneshot
 User=$AGY_USER
 ExecStart=/opt/agy-usage-bot/bot.py --check-reminders
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agy-usage-bot
+MemoryMax=256M
 UNIT
 cat > /etc/systemd/system/agy-usage-remind.timer <<UNIT
 [Unit]
@@ -180,6 +190,11 @@ User=$AGY_USER
 ExecStart=/opt/agy-usage-bot/web.py
 Restart=on-failure
 RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agy-usage-bot
+MemoryMax=256M
 
 [Install]
 WantedBy=multi-user.target

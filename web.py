@@ -256,6 +256,8 @@ def build_usage_payload(now=None):
             "email": email,
             "status": status,
             "fail_streak": fail_streak,
+            "last_error": acc.get("last_error") or None,
+            "last_error_at": int(acc.get("last_error_at", 0) or 0),
             "last_seen": int(acc.get("last_seen", 0) or 0),
             "last_post": int(acc.get("last_post", 0) or 0),
             "groups": groups_out,
@@ -286,6 +288,123 @@ def build_usage_payload(now=None):
         "accounts": accounts_out,
         "upcoming_resets": upcoming,
     }
+
+
+def _prom_escape(value):
+    return (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+    )
+
+
+def _prom_labels(pairs):
+    if not pairs:
+        return ""
+    return "{" + ",".join('%s="%s"' % (k, _prom_escape(v)) for k, v in pairs) + "}"
+
+
+def _build_health_payload(now=None):
+    """Aggregate health & freshness snapshot without exposing account emails or secrets."""
+    payload = build_usage_payload(now=now)
+    accounts = payload.get("accounts") or []
+    now_ts = int(payload.get("generated_at") or 0)
+    poll_min = int(payload.get("poll_interval_min") or 30)
+    last_seen = max((int(a.get("last_seen") or 0) for a in accounts), default=0)
+    age = max(0, now_ts - last_seen) if last_seen > 0 else None
+    stale_limit = poll_min * 60 * 2 + 120
+    stale = bool(accounts) and (age is None or age > stale_limit)
+    accounts_error = sum(1 for a in accounts if a.get("status") == "error")
+    return {
+        "ok": True,
+        "stale": stale,
+        "accounts": len(accounts),
+        "accounts_error": accounts_error,
+        "last_seen": last_seen,
+        "last_seen_age_secs": age,
+        "poll_interval_min": poll_min,
+    }
+
+
+def build_prometheus_metrics(payload):
+    """Render Prometheus text exposition format (0.0.4) from a sanitized usage payload."""
+    accounts = payload.get("accounts") or []
+    status_counts = {s: 0 for s in ("ok", "low", "exhausted", "error", "pending")}
+    for acc in accounts:
+        st = acc.get("status", "pending")
+        if st in status_counts:
+            status_counts[st] += 1
+
+    lines = [
+        "# HELP agy_up Whether agy-usage-bot web exporter is up.",
+        "# TYPE agy_up gauge",
+        "agy_up 1",
+        "# HELP agy_accounts_total Number of monitored accounts by status.",
+        "# TYPE agy_accounts_total gauge",
+    ]
+    for st in ("ok", "low", "exhausted", "error", "pending"):
+        lines.append("agy_accounts_total%s %d" % (_prom_labels([("status", st)]), status_counts[st]))
+
+    last_seen_lines = []
+    fail_lines = []
+    rem_lines = []
+    dis_lines = []
+    reset_lines = []
+    rate_lines = []
+
+    for acc in accounts:
+        email = acc.get("email", "")
+        al = _prom_labels([("account", email)])
+        last_seen_lines.append("agy_account_last_seen_timestamp_seconds%s %d" % (al, int(acc.get("last_seen") or 0)))
+        fail_lines.append("agy_account_fail_streak%s %d" % (al, int(acc.get("fail_streak") or 0)))
+        for g in acc.get("groups") or []:
+            gname = g.get("name", "")
+            for b in g.get("buckets") or []:
+                win = b.get("window", "")
+                bl = _prom_labels([("account", email), ("group", gname), ("window", win)])
+                disabled = bool(b.get("disabled", False))
+                dis_lines.append("agy_quota_disabled%s %d" % (bl, 1 if disabled else 0))
+                if not disabled:
+                    rem = float(b.get("remaining") or 0.0)
+                    rem_lines.append("agy_quota_remaining_ratio%s %.4f" % (bl, rem))
+                if b.get("reset_ts") is not None:
+                    reset_lines.append("agy_quota_reset_timestamp_seconds%s %d" % (bl, int(b["reset_ts"])))
+                if b.get("rate_pct_per_hour") is not None:
+                    rate_lines.append("agy_quota_burn_rate_pct_per_hour%s %.4f" % (bl, float(b["rate_pct_per_hour"])))
+
+    if last_seen_lines:
+        lines += [
+            "# HELP agy_account_last_seen_timestamp_seconds Unix timestamp of last successful poll per account.",
+            "# TYPE agy_account_last_seen_timestamp_seconds gauge",
+        ] + last_seen_lines
+    if fail_lines:
+        lines += [
+            "# HELP agy_account_fail_streak Consecutive fetch failure count per account.",
+            "# TYPE agy_account_fail_streak gauge",
+        ] + fail_lines
+    if rem_lines:
+        lines += [
+            "# HELP agy_quota_remaining_ratio Remaining quota ratio (0 to 1) per account, group, and window.",
+            "# TYPE agy_quota_remaining_ratio gauge",
+        ] + rem_lines
+    if dis_lines:
+        lines += [
+            "# HELP agy_quota_disabled Whether a quota bucket is currently disabled/suppressed (1=disabled).",
+            "# TYPE agy_quota_disabled gauge",
+        ] + dis_lines
+    if reset_lines:
+        lines += [
+            "# HELP agy_quota_reset_timestamp_seconds Next scheduled reset Unix timestamp.",
+            "# TYPE agy_quota_reset_timestamp_seconds gauge",
+        ] + reset_lines
+    if rate_lines:
+        lines += [
+            "# HELP agy_quota_burn_rate_pct_per_hour Observed quota burn rate in percentage points per hour.",
+            "# TYPE agy_quota_burn_rate_pct_per_hour gauge",
+        ] + rate_lines
+
+    return "\n".join(lines) + "\n"
 
 
 def _svg_escape(text):
@@ -1078,10 +1197,29 @@ def make_handler(refresh_runner=None):
 
         def _handle_get(self, send_body=True):
             path = urlparse(self.path).path
-            if path == "/healthz":
-                return self._send(200, '{"ok":true}\n', "application/json; charset=utf-8", send_body=send_body)
+            if path in ("/healthz", "/readyz"):
+                try:
+                    health = _build_health_payload()
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+                    return self._send(500, '{"ok":false,"error":"internal error"}\n',
+                                      "application/json; charset=utf-8", send_body=send_body)
+                ready = (not health["stale"]) and (
+                    health["accounts"] == 0 or health["accounts_error"] < health["accounts"]
+                )
+                code = 200 if (path == "/healthz" or ready) else 503
+                return self._send(code, json.dumps(health) + "\n",
+                                  "application/json; charset=utf-8", send_body=send_body)
             if not self._require_auth(send_body=send_body):
                 return
+            if path == "/metrics":
+                try:
+                    payload = build_usage_payload()
+                    body = build_prometheus_metrics(payload)
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+                    return self._send(500, "# internal error\n", "text/plain; charset=utf-8", send_body=send_body)
+                return self._send(200, body, "text/plain; version=0.0.4; charset=utf-8", send_body=send_body)
             if path == "/api/usage":
                 try:
                     payload = build_usage_payload()

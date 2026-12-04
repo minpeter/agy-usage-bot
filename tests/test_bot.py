@@ -615,14 +615,20 @@ class BotTest(unittest.TestCase):
         self.assertEqual(self.run_bot("", t1, "--poll-accounts", fetcher=lambda _: sample_json), 0)
         Telegram.requests.clear()
         t2 = t1 + dt.timedelta(minutes=30)
-        self.assertEqual(self.run_bot("", t2, "--poll-accounts", fetcher=lambda _: "Please sign in"), 2)
-        self.assertIn("last_error_alert", bot.load_state(bot.STATE_FILE)["accounts"]["alice@gmail.com"])
+        self.assertEqual(self.run_bot("", t2, "--poll-accounts", fetcher=lambda _: "Please sign in %s" % TOKEN), 2)
+        err_acc = bot.load_state(bot.STATE_FILE)["accounts"]["alice@gmail.com"]
+        self.assertIn("last_error_alert", err_acc)
+        self.assertIn("Please sign in", err_acc.get("last_error", ""))
+        self.assertNotIn(TOKEN, err_acc.get("last_error", ""))
+        self.assertGreater(err_acc.get("last_error_at", 0), 0)
         Telegram.requests.clear()
         t3 = t2 + dt.timedelta(minutes=30)
         self.assertEqual(self.run_bot("", t3, "--poll-accounts", fetcher=lambda _: sample_json), 0)
         acc = bot.load_state(bot.STATE_FILE)["accounts"]["alice@gmail.com"]
         self.assertNotIn("fail_streak", acc)
         self.assertNotIn("last_error_alert", acc)
+        self.assertNotIn("last_error", acc)
+        self.assertNotIn("last_error_at", acc)
 
     def test_send_notifications_redacts_secrets_and_handles_non_dict_http_errors(self):
         import io as _io

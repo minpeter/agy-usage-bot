@@ -97,7 +97,9 @@ class WebTest(unittest.TestCase):
     def test_healthz_and_dashboard_html(self):
         code, hdrs, body = self.req("/healthz")
         self.assertEqual(code, 200)
-        self.assertEqual(json.loads(body), {"ok": True})
+        hd = json.loads(body)
+        self.assertTrue(hd["ok"])
+        self.assertIn("stale", hd)
 
         code, hdrs, html_body = self.req("/")
         self.assertEqual(code, 200)
@@ -283,6 +285,68 @@ class WebTest(unittest.TestCase):
         self.assertIn("1 account · 2026-12-04 09:00 (UTC+9)", svg_fixed)
         self.assertNotIn("1 accounts", svg_fixed)
         self.assertIn("Fri 12:30", svg_fixed)
+
+    def test_prometheus_metrics_and_health_readiness_endpoints(self):
+        # /healthz & /readyz return 200 with freshness metadata when recent
+        code_h, _, body_h = self.req("/healthz")
+        self.assertEqual(code_h, 200)
+        hd = json.loads(body_h)
+        self.assertTrue(hd["ok"])
+        self.assertFalse(hd["stale"])
+        self.assertEqual(hd["accounts"], 2)
+        self.assertEqual(hd["accounts_error"], 0)
+        self.assertIsInstance(hd["last_seen_age_secs"], int)
+
+        code_r, _, _ = self.req("/readyz")
+        self.assertEqual(code_r, 200)
+
+        # /metrics exports Prometheus gauges and never leaks secrets
+        code_m, hdrs_m, body_m = self.req("/metrics")
+        self.assertEqual(code_m, 200)
+        self.assertIn("text/plain", hdrs_m.get("Content-Type", ""))
+        self.assertIn("agy_up 1", body_m)
+        self.assertIn('agy_accounts_total{status="ok"} 1', body_m)
+        self.assertIn('agy_accounts_total{status="exhausted"} 1', body_m)
+        self.assertIn('agy_quota_remaining_ratio{account="alice@gmail.com",group="Gemini",window="weekly"} 0.6500', body_m)
+        self.assertIn('agy_quota_disabled{account="bob@gmail.com",group="Gemini",window="5h"} 1', body_m)
+        self.assertNotIn("SECRET_TOKEN", body_m)
+
+        # HEAD /metrics works
+        code_mh, _, body_mh = self.req("/metrics", method="HEAD")
+        self.assertEqual(code_mh, 200)
+        self.assertEqual(body_mh, "")
+
+        # Stale state marks /healthz stale=true (still 200) and /readyz 503
+        stale_ts = int(dt.datetime.now(UTC).timestamp()) - 7200
+        bot.save_state(bot.STATE_FILE, {
+            "version": 2,
+            "accounts": {
+                "alice@gmail.com": {
+                    "email": "alice@gmail.com",
+                    "last_seen": stale_ts,
+                    "fail_streak": 3,
+                    "last_error": "auth expired",
+                    "last_error_at": stale_ts + 10,
+                    "buckets": {},
+                }
+            },
+        })
+        code_hs, _, body_hs = self.req("/healthz")
+        self.assertEqual(code_hs, 200)
+        self.assertTrue(json.loads(body_hs)["stale"])
+        self.assertEqual(self.req("/readyz")[0], 503)
+
+        # last_error is exposed in /api/usage
+        usage = json.loads(self.req("/api/usage")[2])
+        self.assertEqual(usage["accounts"][0]["last_error"], "auth expired")
+        self.assertEqual(usage["accounts"][0]["last_error_at"], stale_ts + 10)
+
+        # Basic Auth protects /metrics while leaving /healthz and /readyz reachable for probes
+        with open(bot.ENV_FILE, "a") as f:
+            f.write("WEB_BASIC_AUTH=admin:pw\n")
+        self.assertEqual(self.req("/metrics")[0], 401)
+        self.assertEqual(self.req("/healthz")[0], 200)
+        self.assertEqual(self.req("/readyz")[0], 503)
 
     def test_refresh_error_skips_cooldown(self):
         def failing_runner():

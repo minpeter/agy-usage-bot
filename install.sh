@@ -31,9 +31,23 @@ if [ -f "$HERE/web/dist/index.html" ]; then
   cp -r "$HERE/web/dist" /opt/agy-usage-bot/web-dist.new
   chown -R root:root /opt/agy-usage-bot/web-dist.new
   chmod -R a+rX /opt/agy-usage-bot/web-dist.new
-  [ -d /opt/agy-usage-bot/web-dist ] && mv /opt/agy-usage-bot/web-dist /opt/agy-usage-bot/web-dist.old || true
+  if [ -d /opt/agy-usage-bot/web-dist ]; then mv /opt/agy-usage-bot/web-dist /opt/agy-usage-bot/web-dist.old; fi
   mv /opt/agy-usage-bot/web-dist.new /opt/agy-usage-bot/web-dist
   rm -rf /opt/agy-usage-bot/web-dist.old
+elif { [ ! -f /opt/agy-usage-bot/web-dist/index.html ] || [ "${FETCH_WEB_DIST:-0}" = "1" ]; } && command -v curl >/dev/null 2>&1; then
+  rm -rf /opt/agy-usage-bot/web-dist.new /opt/agy-usage-bot/web-dist.old
+  mkdir -p /opt/agy-usage-bot/web-dist.new
+  if curl -fsSL --max-time 30 https://github.com/minpeter/agy-usage-bot/releases/latest/download/web-dist.tar.gz \
+      | tar -C /opt/agy-usage-bot/web-dist.new -xzf - 2>/dev/null \
+      && [ -f /opt/agy-usage-bot/web-dist.new/index.html ]; then
+    chown -R root:root /opt/agy-usage-bot/web-dist.new
+    chmod -R a+rX /opt/agy-usage-bot/web-dist.new
+    if [ -d /opt/agy-usage-bot/web-dist ]; then mv /opt/agy-usage-bot/web-dist /opt/agy-usage-bot/web-dist.old; fi
+    mv /opt/agy-usage-bot/web-dist.new /opt/agy-usage-bot/web-dist
+    rm -rf /opt/agy-usage-bot/web-dist.old
+  else
+    rm -rf /opt/agy-usage-bot/web-dist.new
+  fi
 fi
 
 cat > /opt/agy-usage-bot/poll.sh <<EOF
@@ -79,6 +93,11 @@ Type=oneshot
 User=$AGY_USER
 ExecStart=/opt/agy-usage-bot/poll.sh
 TimeoutStartSec=300
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agy-usage-bot
+MemoryMax=512M
 UNIT
 
 cat > /etc/systemd/system/agy-usage-poll.timer <<UNIT
@@ -105,6 +124,11 @@ Wants=network-online.target
 Type=oneshot
 User=$AGY_USER
 ExecStart=/opt/agy-usage-bot/bot.py --check-reminders
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agy-usage-bot
+MemoryMax=256M
 UNIT
 
 cat > /etc/systemd/system/agy-usage-remind.timer <<UNIT
@@ -132,6 +156,11 @@ User=$AGY_USER
 ExecStart=/opt/agy-usage-bot/web.py
 Restart=on-failure
 RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agy-usage-bot
+MemoryMax=256M
 
 [Install]
 WantedBy=multi-user.target
