@@ -202,7 +202,7 @@ export function Timeline({
             <div />
           </div>
 
-          <div className="relative h-4 border-b border-border/60 text-[11px] text-muted-foreground tnum md:mx-[152px]">
+          <div className="relative hidden h-4 border-b border-border/60 text-[11px] text-muted-foreground tnum md:mx-[152px] md:block">
             {bands.map((band) => (
               <span
                 key={band.key}
