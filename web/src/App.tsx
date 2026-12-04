@@ -21,8 +21,7 @@ import { toast, Toaster } from "sonner";
 import { AccountDetailDialog } from "@/components/AccountDetailDialog";
 import { AgyLogo } from "@/components/AgyLogo";
 import { DisabledTrack, QuotaBar, StatusDot } from "@/components/QuotaPrimitives";
-import { Projection } from "@/components/Projection";
-import { ResetTimeline } from "@/components/ResetTimeline";
+import { Timeline } from "@/components/Timeline";
 import { ModelGlyph, modelKind } from "@/components/ModelGlyph";
 import { copyText } from "@/lib/clipboard";
 import { paintFavicon } from "@/lib/favicon";
@@ -1037,14 +1036,10 @@ export default function App() {
           )}
         </section>
 
-        {/* Seven-day forecast — when the pool runs dry and when it refills */}
+        {/* One timeline per account: the burn-down and the refills share an axis */}
         {data && accounts.length > 0 && (
-          <Projection accounts={accounts} nowSec={nowSec} tz={tz} />
-        )}
-
-        {/* Continuous-Grid Open-Canvas Reset Schedule */}
-        {data && (
-          <ResetTimeline
+          <Timeline
+            accounts={accounts}
             items={data.upcoming_resets}
             nowSec={nowSec}
             tz={tz}

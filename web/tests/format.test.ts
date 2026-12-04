@@ -11,6 +11,7 @@ import {
   formatResetClock,
   pacingTargetPct,
   poolDryTs,
+  projectAccountTotals,
   poolPlan,
   projectPool,
   runwaySecs,
@@ -524,5 +525,45 @@ describe("pool stats & helpers", () => {
     // A reset that lands before depletion prevents the dry-out
     expect(poolDryTs([acc("a@x.com", 20, 10, 1)], now)).toBeNull();
     expect(poolDryTs([], now)).toBeNull();
+  });
+
+  test("projectAccountTotals follows the healthiest bucket and both refills", () => {
+    const now = 1_900_000_000;
+    const accs: AccountUsage[] = [
+      {
+        email: "a@x.com",
+        status: "low",
+        fail_streak: 0,
+        last_seen: now,
+        last_post: now,
+        groups: [
+          {
+            name: "Gemini",
+            buckets: [
+              makeBucket({ pct: 20, reset_ts: now + 2 * 86400, rate_pct_per_hour: 10 }),
+            ],
+          },
+          {
+            name: "Claude·GPT",
+            buckets: [
+              makeBucket({ pct: 0, reset_ts: now + 86400, rate_pct_per_hour: 0 }),
+            ],
+          },
+        ],
+      },
+    ];
+
+    const [row] = projectAccountTotals(accs, now, 3, 3600);
+    expect(row.points[0].pct).toBe(20); // max(20, 0), not the sum
+    // Gemini (20% at 10%/h) is gone by hour 2; nothing refills until Claude's reset
+    const at12h = row.points.find((p) => p.ts === now + 12 * 3600)!;
+    expect(at12h.pct).toBe(0);
+    const justBefore = row.points.find((p) => p.ts === now + 23 * 3600)!;
+    expect(justBefore.pct).toBe(0);
+    const at24h = row.points.find((p) => p.ts === now + 24 * 3600)!;
+    expect(at24h.pct).toBe(100); // Claude reset lifts the row
+    // Gemini refills later; the row is already at 100 so it stays at 100
+    const at49h = row.points.find((p) => p.ts === now + 49 * 3600)!;
+    expect(at49h.pct).toBe(100);
   });
 });

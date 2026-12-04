@@ -566,6 +566,38 @@ export function forecastHorizonSecs(basisSecs: number): number {
   return Math.max(12 * 3600, Math.min(72 * 3600, basisSecs * 2));
 }
 
+/**
+ * Weekly trajectory per account: the healthiest weekly bucket at each moment, with
+ * each bucket refilling at its own reset. "Max" rather than "sum" so the line stays
+ * on a shared 0-100 scale and every row means the same thing.
+ */
+export function projectAccountTotals(
+  accounts: AccountUsage[],
+  nowSec: number,
+  days: number,
+  stepSecs = 1800
+): { email: string; points: { ts: number; pct: number }[] }[] {
+  const end = nowSec + days * 86400;
+  return accounts.map((acc) => {
+    const buckets = acc.groups
+      .flatMap((g) => g.buckets)
+      .filter((b) => b.window === "weekly" && !b.disabled)
+      .map((b) => ({ pct: b.pct, rate: ratePerHour(b), reset: b.reset_ts }));
+    const points: { ts: number; pct: number }[] = [];
+    for (let ts = nowSec; ts <= end; ts += stepSecs) {
+      let best = 0;
+      for (const b of buckets) {
+        const pct = b.reset && ts >= b.reset
+          ? 100 - b.rate * ((ts - b.reset) / 3600)
+          : b.pct - b.rate * ((ts - nowSec) / 3600);
+        best = Math.max(best, Math.max(0, Math.min(100, pct)));
+      }
+      points.push({ ts, pct: best });
+    }
+    return { email: acc.email, points };
+  });
+}
+
 export interface AccountSeries {
   email: string;
   points: { ts: number; pct: number }[];
