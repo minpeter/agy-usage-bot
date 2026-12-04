@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import {
+  bucketDryTs,
   buildMidnightCalendar,
   fmtDelta,
   fmtDeltaCompact,
@@ -67,21 +68,7 @@ export function Timeline({
       .filter((x) => x.bucket.window === "weekly" && !x.bucket.disabled)
       .sort((a, b) => b.bucket.pct - a.bucket.pct);
     const dimmer = weeklyBuckets[0] ?? null;
-    const dryTs = (() => {
-      const b = dimmer?.bucket;
-      if (!b || b.pct <= 0.5) return null;
-      const rate =
-        b.rate_pct_per_hour ??
-        (() => {
-          const m = b.rate?.match(/-?([\d.]+)%\/([hd])/);
-          if (!m) return 0;
-          const v = parseFloat(m[1]);
-          return Number.isFinite(v) && v > 0 ? (m[2] === "d" ? v / 24 : v) : 0;
-        })();
-      if (!rate) return null;
-      const at = nowSec + (b.pct / rate) * 3600;
-      return !b.reset_ts || at < b.reset_ts ? at : null;
-    })();
+    const dryTs = dimmer ? bucketDryTs(dimmer.bucket, nowSec) : null;
     const line = series.find((s) => s.email === acc.email);
     return { acc, events, dimmer, dryTs, line };
   });

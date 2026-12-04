@@ -566,10 +566,23 @@ export function forecastHorizonSecs(basisSecs: number): number {
   return Math.max(12 * 3600, Math.min(72 * 3600, basisSecs * 2));
 }
 
+/** Exact depletion time for one bucket, or null when a reset/idle rate prevents it. */
+export function bucketDryTs(bucket: Bucket, nowSec: number): number | null {
+  if (bucket.disabled || bucket.pct <= 0.5) return null;
+  const rate = ratePerHour(bucket);
+  if (rate <= 0) return null;
+  const at = nowSec + (bucket.pct / rate) * 3600;
+  return !bucket.reset_ts || at < bucket.reset_ts ? at : null;
+}
+
 /**
  * Weekly trajectory per account: the healthiest weekly bucket at each moment, with
  * each bucket refilling at its own reset. "Max" rather than "sum" so the line stays
  * on a shared 0-100 scale and every row means the same thing.
+ *
+ * Besides the regular samples, include exact reset/depletion boundaries. A reset
+ * gets a point one second before it plus one at the reset, so the SVG shows a
+ * vertical refill at the marker instead of a 30-minute diagonal smear.
  */
 export function projectAccountTotals(
   accounts: AccountUsage[],
@@ -583,8 +596,7 @@ export function projectAccountTotals(
       .flatMap((g) => g.buckets)
       .filter((b) => b.window === "weekly" && !b.disabled)
       .map((b) => ({ pct: b.pct, rate: ratePerHour(b), reset: b.reset_ts }));
-    const points: { ts: number; pct: number }[] = [];
-    for (let ts = nowSec; ts <= end; ts += stepSecs) {
+    const valueAt = (ts: number) => {
       let best = 0;
       for (const b of buckets) {
         const pct = b.reset && ts >= b.reset
@@ -592,8 +604,30 @@ export function projectAccountTotals(
           : b.pct - b.rate * ((ts - nowSec) / 3600);
         best = Math.max(best, Math.max(0, Math.min(100, pct)));
       }
-      points.push({ ts, pct: best });
+      return best;
+    };
+
+    const timestamps = new Set<number>();
+    for (let ts = nowSec; ts <= end; ts += stepSecs) timestamps.add(ts);
+    timestamps.add(end);
+    for (const b of buckets) {
+      if (b.reset && b.reset > nowSec && b.reset <= end) {
+        timestamps.add(b.reset - 1);
+        timestamps.add(b.reset);
+      }
+      if (b.rate > 0 && b.pct > 0) {
+        const dry = nowSec + (b.pct / b.rate) * 3600;
+        if (dry > nowSec && dry <= end && (!b.reset || dry < b.reset)) timestamps.add(dry);
+        if (b.reset && b.reset >= nowSec) {
+          const dryAfterReset = b.reset + (100 / b.rate) * 3600;
+          if (dryAfterReset > nowSec && dryAfterReset <= end) timestamps.add(dryAfterReset);
+        }
+      }
     }
+
+    const points = [...timestamps]
+      .sort((a, b) => a - b)
+      .map((ts) => ({ ts, pct: valueAt(ts) }));
     return { email: acc.email, points };
   });
 }
@@ -630,18 +664,34 @@ export function projectSeries(
   });
 }
 
-/** The moment the pool falls silent (last account reaching zero), if it does. */
+/**
+ * The first future moment when no account is usable, including rescues from
+ * accounts that are empty now but refill before the last active one runs dry.
+ */
 export function poolDryTs(accounts: AccountUsage[], nowSec: number): number | null {
   const drivers = weeklyDrivers(accounts);
-  let last: number | null = null;
+  if (!drivers.some((d) => d.pct > 0.5)) return null;
+
+  const events: { ts: number; kind: "empty" | "refill"; email: string }[] = [];
   for (const d of drivers) {
-    if (d.pct <= 0.5) continue;
-    if (d.rate <= 0) return null; // something holds forever
-    const dry = nowSec + (d.pct / d.rate) * 3600;
-    if (d.reset && dry >= d.reset) return null; // refilled before running out
-    last = last === null ? dry : Math.max(last, dry);
+    if (d.pct > 0.5 && d.rate > 0) {
+      const dry = nowSec + (d.pct / d.rate) * 3600;
+      if (!d.reset || dry < d.reset) events.push({ ts: dry, kind: "empty", email: d.email });
+    }
+    // A reset matters even when the account is idle: it still buys the pool time.
+    if (d.reset && d.reset > nowSec) {
+      events.push({ ts: d.reset, kind: "refill", email: d.email });
+    }
   }
-  return last;
+  // At a simultaneous dry/reset, the refill wins: there is no empty interval.
+  events.sort((a, b) => a.ts - b.ts || (a.kind === "refill" ? -1 : 1));
+
+  const live = new Map(drivers.map((d) => [d.email, d.pct > 0.5]));
+  for (const event of events) {
+    live.set(event.email, event.kind === "refill");
+    if (![...live.values()].some(Boolean)) return event.ts;
+  }
+  return null;
 }
 
 export interface ProjectionPoint {

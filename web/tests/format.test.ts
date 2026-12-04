@@ -524,6 +524,11 @@ describe("pool stats & helpers", () => {
     expect(poolDryTs([acc("a@x.com", 20, 10), acc("b@x.com", 50, 0)], now)).toBeNull();
     // A reset that lands before depletion prevents the dry-out
     expect(poolDryTs([acc("a@x.com", 20, 10, 1)], now)).toBeNull();
+    // An already-empty account can rescue the pool before the last active one dries.
+    expect(poolDryTs([acc("a@x.com", 20, 10), acc("rescue@x.com", 0, 0, 1)], now)).toBeNull();
+    // If that rescue lands later, the gap is real; at the same instant there is no gap.
+    expect(poolDryTs([acc("a@x.com", 20, 10), acc("rescue@x.com", 0, 0, 3)], now)).toBe(now + 2 * 3600);
+    expect(poolDryTs([acc("a@x.com", 20, 10), acc("rescue@x.com", 0, 0, 2)], now)).toBeNull();
     expect(poolDryTs([], now)).toBeNull();
   });
 
@@ -565,5 +570,33 @@ describe("pool stats & helpers", () => {
     // Gemini refills later; the row is already at 100 so it stays at 100
     const at49h = row.points.find((p) => p.ts === now + 49 * 3600)!;
     expect(at49h.pct).toBe(100);
+  });
+
+  test("projectAccountTotals places depletion and refill boundaries exactly", () => {
+    const now = 1_900_000_000;
+    const make = (pct: number, rate: number, resetInSecs: number): AccountUsage => ({
+      email: "exact@x.com",
+      status: "low",
+      fail_streak: 0,
+      last_seen: now,
+      last_post: now,
+      groups: [
+        {
+          name: "Gemini",
+          buckets: [makeBucket({ pct, reset_ts: now + resetInSecs, rate_pct_per_hour: rate })],
+        },
+      ],
+    });
+
+    const [refill] = projectAccountTotals([make(20, 10, 90 * 60)], now, 1, 3600);
+    const beforeReset = refill.points.find((p) => p.ts === now + 90 * 60 - 1)!;
+    const atReset = refill.points.find((p) => p.ts === now + 90 * 60)!;
+    expect(beforeReset.pct).toBeCloseTo(5);
+    expect(atReset.pct).toBe(100);
+
+    const [depletion] = projectAccountTotals([make(25, 10, 86400)], now, 1, 3600);
+    const dry = depletion.points.find((p) => p.ts === now + 2.5 * 3600)!;
+    expect(dry).toBeDefined();
+    expect(dry.pct).toBe(0);
   });
 });
