@@ -8,6 +8,9 @@ import {
   fmtDelta,
   formatResetClock,
   pacingTargetPct,
+  poolPlan,
+  projectPool,
+  runwaySecs,
   syncFreshness,
   usageVerdict,
 } from "../src/lib/format";
@@ -324,5 +327,120 @@ describe("pool stats & helpers", () => {
     expect(fmtDelta(3665)).toBe("1h 01m");
     // Halfway through 5h window -> 50% pacing target
     expect(pacingTargetPct(10000 + 2.5 * 3600, "5h", 10000)).toBe(50);
+  });
+
+  test("runwaySecs turns a percentage into hours and never exceeds the reset", () => {
+    const now = 1_000_000;
+    // 40% left burning 10%/h -> 4h runway
+    expect(runwaySecs(makeBucket({ pct: 40, reset_ts: now + 10 * 3600, rate_pct_per_hour: 10 }), now)).toBe(4 * 3600);
+    // Same quota but the window resets in 1h -> capped at 1h
+    expect(runwaySecs(makeBucket({ pct: 40, reset_ts: now + 3600, rate_pct_per_hour: 10 }), now)).toBe(3600);
+    // No measurable burn, empty, or locked -> no claim
+    expect(runwaySecs(makeBucket({ pct: 40 }), now)).toBeNull();
+    expect(runwaySecs(makeBucket({ pct: 0, rate_pct_per_hour: 5 }), now)).toBeNull();
+    expect(runwaySecs(makeBucket({ pct: 40, disabled: true, rate_pct_per_hour: 5 }), now)).toBeNull();
+    // Legacy "-12%/d" string rates are understood
+    expect(runwaySecs(makeBucket({ pct: 24, reset_ts: now + 5 * 86400, rate: "-12%/d" }), now)).toBe(2 * 86400);
+  });
+
+  test("projectPool simulates depletion and weekly refills for the whole pool", () => {
+    const now = 1_900_000_000;
+    const accs: AccountUsage[] = [
+      {
+        email: "a@x.com",
+        status: "ok",
+        fail_streak: 0,
+        last_seen: now,
+        last_post: now,
+        groups: [
+          {
+            name: "Gemini",
+            buckets: [
+              makeBucket({ pct: 40, reset_ts: now + 4 * 86400, rate_pct_per_hour: 10 }),
+            ],
+          },
+        ],
+      },
+      {
+        email: "b@x.com",
+        status: "exhausted",
+        fail_streak: 0,
+        last_seen: now,
+        last_post: now,
+        groups: [
+          {
+            name: "Gemini",
+            buckets: [makeBucket({ pct: 0, reset_ts: now + 2 * 86400, rate_pct_per_hour: 0 })],
+          },
+        ],
+      },
+    ];
+    const pts = projectPool(accs, now, 7, 3600);
+    // Starts at the average of both accounts: (40 + 0) / 2
+    expect(pts[0].pct).toBeCloseTo(20, 5);
+    expect(pts[0].usable).toBe(1);
+    // After 4h the first account is dry and the second is still waiting
+    const at5h = pts.find((p) => p.ts === now + 5 * 3600)!;
+    expect(at5h.usable).toBe(0);
+    // After the second account's reset the pool is back
+    const at49h = pts.find((p) => p.ts === now + 49 * 3600)!;
+    expect(at49h.usable).toBe(1);
+    expect(at49h.pct).toBeGreaterThan(40);
+  });
+
+  test("poolPlan reports the handover points, not every sample", () => {
+    const now = 1_900_000_000;
+    const accs: AccountUsage[] = [
+      {
+        email: "a@x.com",
+        status: "ok",
+        fail_streak: 0,
+        last_seen: now,
+        last_post: now,
+        groups: [
+          {
+            name: "Gemini",
+            buckets: [makeBucket({ pct: 20, reset_ts: now + 3 * 86400, rate_pct_per_hour: 10 })],
+          },
+        ],
+      },
+      {
+        email: "b@x.com",
+        status: "exhausted",
+        fail_streak: 0,
+        last_seen: now,
+        last_post: now,
+        groups: [
+          {
+            name: "Gemini",
+            buckets: [makeBucket({ pct: 0, reset_ts: now + 86400, rate_pct_per_hour: 0 })],
+          },
+        ],
+      },
+    ];
+    const plan = poolPlan(accs, now);
+    expect(plan[0]).toMatchObject({ kind: "empty", usable: 0, emails: ["a@x.com"] });
+    expect(plan[0].ts).toBe(now + 2 * 3600); // 20% at 10%/h
+    expect(plan[1]).toMatchObject({ kind: "refill", usable: 1, emails: ["b@x.com"] });
+
+    // Resets that land within two hours collapse into a single row
+    const clustered: AccountUsage[] = ["a@x.com", "b@x.com", "c@x.com"].map((email, i) => ({
+      email,
+      status: "exhausted" as const,
+      fail_streak: 0,
+      last_seen: now,
+      last_post: now,
+      groups: [
+        {
+          name: "Gemini",
+          buckets: [makeBucket({ pct: 0, reset_ts: now + 86400 + i * 180, rate_pct_per_hour: 0 })],
+        },
+      ],
+    }));
+    const merged = poolPlan(clustered, now);
+    expect(merged.length).toBe(1);
+    expect(merged[0].kind).toBe("refill");
+    expect(merged[0].emails.length).toBe(3);
+    expect(merged[0].usable).toBe(3);
   });
 });

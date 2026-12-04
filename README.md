@@ -19,7 +19,12 @@ Runs standalone via `systemd` timers on any Linux VPS, VM, Raspberry Pi, or Prox
   - Burn rate (`-14%/h`, `-12%/d`) computed from a 24h rolling history when actively consuming.
   - **1-hour pre-reset reminders** via an independent 5-minute timer.
   - Smart anti-spam: suppresses meaningless `5h` buckets when weekly quota is exhausted (`<1%`), ignores epoch `1970-01-01` dummy reset times, hysteresis prevents jitter re-alerts, and single transient fetch errors don't spam the channel.
-- **Built-in Web Dashboard (`web.py` + `web/`)**: Open-canvas React + Geist LAN dashboard (served statically by stdlib `web.py`, with inline HTML fallback) featuring a one-sentence “use this account now” verdict, readable per-model usable counts, Weekly-first quota bars with target pace markers & depletion forecasts, continuous-grid real-midnight Reset Schedule with official Gemini/Claude model marks, weekend columns and a compact mobile rail, Dark/Light/System theme, URL-synced views, JSON API (`/api/usage`, `/healthz`), and CSRF-protected rate-limited manual refresh (`POST /api/refresh`).
+- **Built-in Web Dashboard (`web.py` + `web/`)**: Open-canvas React + Geist LAN dashboard (served statically by stdlib `web.py`, with inline HTML fallback) featuring:
+  - a one-sentence “use this account now” verdict, plus **runway in hours** (`21% ≈8h 04m left`) so quota is not an abstract percentage;
+  - a **7-day projection** of the whole pool with weekly refills as sawtooth jumps and the dry stretches highlighted, followed by the handover plan (which account carries you, when it runs dry, when the others refill);
+  - Weekly-first quota bars with target pace markers & depletion forecasts, continuous-grid real-midnight Reset Schedule with official Gemini/Claude model marks, weekend columns and a compact mobile rail;
+  - a **live favicon gauge** so the browser tab alone shows what is left;
+  - Dark/Light/System theme, URL-synced views, JSON API (`/api/usage`, `/healthz`), SVG share card (`/state.svg`), and CSRF-protected rate-limited manual refresh (`POST /api/refresh`).
 - **i18n & Timezone**: English (`BOT_LANG=en`, default) and Korean (`BOT_LANG=ko`), any IANA timezone (`TZ=Asia/Seoul`, `America/New_York`, `UTC`) or `TZ_OFFSET`.
 
 ### Web Dashboard
@@ -97,6 +102,16 @@ Manage accounts remotely:
 ssh -t pve 'pct exec 105 -- runuser -u agybot -- /opt/agy-usage-bot/agy-accounts add'
 ssh pve 'pct exec 105 -- runuser -u agybot -- /opt/agy-usage-bot/agy-accounts list'
 ssh pve 'pct exec 105 -- runuser -u agybot -- /opt/agy-usage-bot/agy-accounts remove user@gmail.com'
+```
+
+### Share the current state
+
+`GET /state.svg` renders the live snapshot as a standalone SVG (no browser, no
+fonts to fetch, stdlib only) — drop it in Telegram, a wiki, or a README:
+
+```bash
+curl -s http://10.10.10.40:8787/state.svg -o state.svg          # dark
+curl -s 'http://10.10.10.40:8787/state.svg?theme=light' -o l.svg  # light
 ```
 
 ## Configuration

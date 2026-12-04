@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import traceback
+import zoneinfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -285,6 +286,161 @@ def build_usage_payload(now=None):
         "accounts": accounts_out,
         "upcoming_resets": upcoming,
     }
+
+
+def _svg_escape(text):
+    return (
+        str(text)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def _svg_short_email(email):
+    return email.split("@", 1)[0]
+
+
+def _zone_from_iana(name):
+    """ZoneInfo for an IANA name; raises for None/unknown so callers can fall back."""
+    if not name:
+        raise ValueError("no iana zone")
+    return zoneinfo.ZoneInfo(str(name))
+
+
+def _svg_clock(ts, payload):
+    """Locale-free HH:MM in the server's zone, for the share card."""
+    try:
+        tz_obj = _zone_from_iana(payload.get("tz_iana"))
+        moment = dt.datetime.fromtimestamp(int(ts), dt.timezone.utc).astimezone(tz_obj)
+    except Exception:
+        moment = dt.datetime.fromtimestamp(int(ts), dt.timezone.utc)
+    return moment.strftime("%a %H:%M")
+
+
+def build_state_svg(payload, theme="dark"):
+    """Render the current snapshot as a standalone SVG for chat/README sharing.
+
+    Stdlib string templating only — no fonts to fetch, no browser to run, and it
+    stays crisp at any size because it is vector.
+    """
+    dark = theme != "light"
+    bg = "#09090b" if dark else "#fafafa"
+    fg = "#f4f4f5" if dark else "#09090b"
+    muted = "#8e8e98" if dark else "#52525b"
+    line = "rgba(255,255,255,0.10)" if dark else "rgba(9,9,11,0.10)"
+    track = "rgba(255,255,255,0.10)" if dark else "rgba(9,9,11,0.08)"
+    amber = "#fbbf24" if dark else "#b45309"
+    emerald = "#34d399" if dark else "#047857"
+
+    accounts = payload.get("accounts") or []
+    row_h = 92
+    header_h = 108
+    width = 720
+    height = header_h + row_h * max(1, len(accounts)) + 28
+
+    stamp = dt.datetime.fromtimestamp(payload.get("generated_at", 0), dt.timezone.utc)
+    try:
+        tz_obj = _zone_from_iana(payload.get("tz_iana"))
+        stamp = stamp.astimezone(tz_obj)
+    except Exception:
+        pass
+    when = stamp.strftime("%Y-%m-%d %H:%M")
+
+    best = next((a["email"] for a in accounts if a.get("status") in ("ok", "low")), None)
+    head_sub = (
+        "use %s" % _svg_short_email(best) if best else "nothing usable"
+    ) + " · %d accounts · %s (%s)" % (len(accounts), when, payload.get("tz", "UTC"))
+
+    parts = [
+        '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" '
+        'font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif">'
+        % (width, height, width, height),
+        '<rect width="%d" height="%d" rx="14" fill="%s"/>' % (width, height, bg),
+        # Same AGY emblem as the dashboard, scaled from its 16x16 viewBox.
+        '<g transform="translate(28,28) scale(1.05)">'
+        '<path fill="%s" d="M14.1452 14.6818C14.9937 15.3182 16.2664 14.894 15.0997 13.7273C11.5998 10.3333 '
+        '12.3421 1 7.99366 1C3.64518 1 4.3876 10.3333 0.887603 13.7273C-0.385123 15 0.993664 15.3182 '
+        '1.84215 14.6818C5.13002 12.4545 4.9179 8.5303 7.99366 8.5303C11.0694 8.5303 10.8573 12.4545 '
+        '14.1452 14.6818Z"/></g>' % fg,
+        '<text x="54" y="44" fill="%s" font-size="15" font-weight="600" letter-spacing="-0.2">Antigravity</text>' % fg,
+        '<text x="28" y="68" fill="%s" font-size="12">%s</text>' % (muted, _svg_escape(head_sub)),
+        '<line x1="28" y1="88" x2="%d" y2="88" stroke="%s"/>' % (width - 28, line),
+    ]
+
+    y = header_h
+    if not accounts:
+        parts.append(
+            '<text x="28" y="%d" fill="%s" font-size="13">No accounts polled yet.</text>'
+            % (y + 24, muted)
+        )
+
+    for acc in accounts:
+        status = acc.get("status", "ok")
+        groups = acc.get("groups") or []
+        weekly = []
+        for g in groups:
+            for b in g.get("buckets") or []:
+                if b.get("window") == "weekly":
+                    weekly.append((g.get("name", "model"), b))
+        shown = weekly[:2] or [
+            (g.get("name", "model"), b)
+            for g in groups
+            for b in (g.get("buckets") or [])
+            if not b.get("disabled")
+        ][:2]
+
+        parts.append(
+            '<text x="28" y="%d" fill="%s" font-size="14" font-weight="600">%s</text>'
+            % (y + 18, fg, _svg_escape(_svg_short_email(acc.get("email", ""))))
+        )
+        status_color = emerald if status in ("ok",) else amber if status == "low" else muted
+        parts.append(
+            '<text x="28" y="%d" fill="%s" font-size="10" letter-spacing="0.6">%s</text>'
+            % (y + 34, status_color, _svg_escape(status.upper()))
+        )
+        soonest = min(
+            (b.get("reset_ts") for _, b in weekly if b.get("reset_ts")),
+            default=None,
+        )
+        if soonest:
+            parts.append(
+                '<text x="28" y="%d" fill="%s" font-size="11">resets %s</text>'
+                % (y + 50, muted, _svg_escape(_svg_clock(soonest, payload)))
+            )
+
+        bx = 200
+        bw = width - bx - 28
+        for i, (name, bucket) in enumerate(shown):
+            top = y + 8 + i * 30
+            pct = 0 if bucket.get("disabled") else int(round(bucket.get("pct", 0) or 0))
+            tone = emerald if pct >= 20 else amber if pct > 0 else muted
+            label = "Weekly" if bucket.get("window") == "weekly" else "5h"
+            parts.append(
+                '<text x="%d" y="%d" fill="%s" font-size="11">%s</text>'
+                % (bx, top + 8, muted, _svg_escape("%s %s" % (name, label)))
+            )
+            parts.append(
+                '<rect x="%d" y="%d" width="%d" height="6" rx="3" fill="%s"/>'
+                % (bx, top + 16, bw, track)
+            )
+            parts.append(
+                '<rect x="%d" y="%d" width="%d" height="6" rx="3" fill="%s"/>'
+                % (bx, top + 16, max(4, int(bw * pct / 100)), tone)
+            )
+            parts.append(
+                '<text x="%d" y="%d" fill="%s" font-size="11" font-weight="600" text-anchor="end">%d%%</text>'
+                % (width - 28, top + 8, fg, pct)
+            )
+
+        y += row_h
+        parts.append(
+            '<line x1="28" y1="%d" x2="%d" y2="%d" stroke="%s"/>' % (y - 28, width - 28, y - 28, line)
+        )
+
+    parts.append("</svg>")
+    return "\n".join(parts)
 
 
 def trigger_refresh(runner=None):
@@ -927,6 +1083,16 @@ def make_handler(refresh_runner=None):
                     traceback.print_exc(file=sys.stderr)
                     return self._send(500, '{"error":"internal error"}\n', "application/json; charset=utf-8")
                 return self._send(200, json.dumps(payload), "application/json; charset=utf-8")
+            if path == "/state.svg":
+                theme = "light" if "light" in (urlparse(self.path).query or "") else "dark"
+                try:
+                    payload = build_usage_payload()
+                    svg = build_state_svg(payload, theme)
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+                    return self._send(500, "internal error\n", "text/plain; charset=utf-8")
+                return self._send(200, svg, "image/svg+xml; charset=utf-8",
+                                  {"Cache-Control": "no-cache"})
             if path == "/" or path == "/index.html":
                 if self._serve_static("index.html"):
                     return

@@ -516,3 +516,157 @@ export function tzShortLabel(tz: TzConfig): string {
   const m = abs % 60;
   return `UTC${sign}${h}${m ? `:${String(m).padStart(2, "0")}` : ""}`;
 }
+
+/**
+ * Seconds of usable quota left at the current burn, capped by the reset that will
+ * refill it. Percentages are abstract; people reason in "how many hours".
+ */
+export function runwaySecs(bucket: Bucket, nowSec: number): number | null {
+  if (bucket.disabled || bucket.pct <= 0) return null;
+  const ratePerHr =
+    bucket.rate_pct_per_hour ??
+    (() => {
+      const m = bucket.rate?.match(/-?([\d.]+)%\/([hd])/);
+      if (!m) return null;
+      const v = parseFloat(m[1]);
+      return Number.isFinite(v) && v > 0 ? (m[2] === "d" ? v / 24 : v) : null;
+    })();
+  if (!ratePerHr || ratePerHr <= 0) return null;
+  const fromBurn = (bucket.pct / ratePerHr) * 3600;
+  const untilReset = bucket.reset_ts ? bucket.reset_ts - nowSec : Infinity;
+  const secs = Math.min(fromBurn, untilReset);
+  return secs > 0 ? secs : null;
+}
+export interface ProjectionPoint {
+  ts: number;
+  /** Average weekly % across accounts (0-100). */
+  pct: number;
+  /** Accounts with any weekly quota left. */
+  usable: number;
+}
+
+interface Driver {
+  email: string;
+  pct: number;
+  rate: number;
+  reset: number | null;
+}
+
+function ratePerHour(bucket: Bucket): number {
+  if (bucket.rate_pct_per_hour && bucket.rate_pct_per_hour > 0) return bucket.rate_pct_per_hour;
+  const m = bucket.rate?.match(/-?([\d.]+)%\/([hd])/);
+  if (!m) return 0;
+  const v = parseFloat(m[1]);
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return m[2] === "d" ? v / 24 : v;
+}
+
+/** One row per account, using its healthiest weekly bucket as the driver. */
+function weeklyDrivers(accounts: AccountUsage[]): Driver[] {
+  const out: Driver[] = [];
+  for (const acc of accounts) {
+    const weekly = acc.groups
+      .flatMap((g) => g.buckets)
+      .filter((b) => b.window === "weekly" && !b.disabled)
+      .sort((a, b) => b.pct - a.pct);
+    const wk = weekly[0];
+    if (!wk) continue;
+    out.push({ email: acc.email, pct: wk.pct, rate: ratePerHour(wk), reset: wk.reset_ts });
+  }
+  return out;
+}
+
+/**
+ * Simulate the pool for the next `days` at the current burn, refilling each
+ * account to 100% at its weekly reset. A snapshot cannot answer "will I run dry
+ * this week?"; this does.
+ */
+export function projectPool(
+  accounts: AccountUsage[],
+  nowSec: number,
+  days = 7,
+  stepSecs = 1800
+): ProjectionPoint[] {
+  const drivers = weeklyDrivers(accounts);
+  if (drivers.length === 0) return [];
+
+  const points: ProjectionPoint[] = [];
+  const end = nowSec + days * 86400;
+  for (let ts = nowSec; ts <= end; ts += stepSecs) {
+    let sum = 0;
+    let usable = 0;
+    for (const d of drivers) {
+      const pct = Math.max(
+        0,
+        Math.min(
+          100,
+          d.reset && ts >= d.reset
+            ? 100 - d.rate * ((ts - d.reset) / 3600)
+            : d.pct - d.rate * ((ts - nowSec) / 3600)
+        )
+      );
+      sum += pct;
+      if (pct > 0.5) usable++;
+    }
+    points.push({ ts, pct: sum / drivers.length, usable });
+  }
+  return points;
+}
+
+export interface PoolTransition {
+  ts: number;
+  kind: "empty" | "refill";
+  /** Accounts taking part in this transition (collapsed when they land together). */
+  emails: string[];
+  usable: number;
+}
+
+/**
+ * The action list behind the projection: when an account runs dry or comes back,
+ * and how many accounts remain usable afterwards.
+ */
+export function poolPlan(accounts: AccountUsage[], nowSec: number, days = 7): PoolTransition[] {
+  const drivers = weeklyDrivers(accounts);
+  const end = nowSec + days * 86400;
+
+  const events: { ts: number; kind: "empty" | "refill"; email: string }[] = [];
+  for (const d of drivers) {
+    if (d.pct > 0.5 && d.rate > 0) {
+      const dryAt = nowSec + (d.pct / d.rate) * 3600;
+      if (dryAt <= end && (!d.reset || dryAt < d.reset)) {
+        events.push({ ts: Math.round(dryAt), kind: "empty", email: d.email });
+      }
+    }
+    if (d.reset && d.reset > nowSec && d.reset <= end) {
+      events.push({ ts: d.reset, kind: "refill", email: d.email });
+    }
+  }
+  events.sort((a, b) => a.ts - b.ts || (a.kind === "refill" ? -1 : 1));
+
+  const live = new Map(drivers.map((d) => [d.email, d.pct > 0.5]));
+  const out: PoolTransition[] = [];
+  let count = [...live.values()].filter(Boolean).length;
+  const COLLAPSE_SECS = 2 * 3600;
+
+  for (const ev of events) {
+    if (ev.kind === "refill" && !live.get(ev.email)) {
+      live.set(ev.email, true);
+      count++;
+    } else if (ev.kind === "empty" && live.get(ev.email)) {
+      live.set(ev.email, false);
+      count--;
+    } else {
+      continue;
+    }
+    // Resets cluster to the minute (three accounts refilling inside 4 minutes is
+    // one event to a human, not three rows).
+    const last = out[out.length - 1];
+    if (last && last.kind === ev.kind && ev.ts - last.ts <= COLLAPSE_SECS) {
+      last.emails.push(ev.email);
+      last.usable = count;
+      continue;
+    }
+    out.push({ ts: ev.ts, kind: ev.kind, emails: [ev.email], usable: count });
+  }
+  return out;
+}

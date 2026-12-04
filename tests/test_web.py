@@ -232,6 +232,21 @@ class WebTest(unittest.TestCase):
         self.assertEqual(by_email["newbie@gmail.com"]["status"], "pending")
         self.assertEqual(by_email["corrupt@gmail.com"]["groups"][0]["buckets"][0]["pct"], 0)
 
+    def test_state_svg_renders_current_snapshot(self):
+        code, headers, body = self.req("/state.svg")
+        self.assertEqual(code, 200)
+        self.assertIn("image/svg+xml", headers.get("Content-Type", ""))
+        self.assertTrue(body.lstrip().startswith("<svg"))
+        self.assertIn("Antigravity", body)
+        self.assertIn("</svg>", body)
+
+    def test_state_svg_light_theme_and_escaping(self):
+        code, _, body = self.req("/state.svg?theme=light")
+        self.assertEqual(code, 200)
+        self.assertIn("#fafafa", body)
+        # Account text must be escaped, never injected raw
+        self.assertNotIn("<script", body.lower())
+
     def test_refresh_error_skips_cooldown(self):
         def failing_runner():
             raise OSError("boom")

@@ -21,9 +21,11 @@ import { toast, Toaster } from "sonner";
 import { AccountDetailDialog } from "@/components/AccountDetailDialog";
 import { AgyLogo } from "@/components/AgyLogo";
 import { DisabledTrack, QuotaBar, StatusDot } from "@/components/QuotaPrimitives";
+import { Projection } from "@/components/Projection";
 import { ResetTimeline } from "@/components/ResetTimeline";
 import { ModelGlyph, modelKind } from "@/components/ModelGlyph";
 import { copyText } from "@/lib/clipboard";
+import { paintFavicon } from "@/lib/favicon";
 import {
   accountScore,
   allShareDomain,
@@ -38,6 +40,7 @@ import {
   fmtDeltaCompact,
   formatResetClock,
   pacingTargetPct,
+  runwaySecs,
   shortEmail,
   splitEmail,
   syncFreshness,
@@ -181,6 +184,7 @@ function BucketRow({
   const targetPct = pacingTargetPct(bucket.reset_ts, bucket.window, nowSec);
   const forecast = evaluateForecast(bucket, nowSec, tz);
   const urgent = Boolean(forecast?.urgent);
+  const runway = runwaySecs(bucket, nowSec);
 
   return (
     <div className="space-y-1">
@@ -203,6 +207,14 @@ function BucketRow({
           >
             {bucket.pct}%
           </span>
+          {runway !== null && (
+            <span
+              className="text-[11px] text-muted-foreground tnum"
+              title="At the current burn rate, capped by the next reset"
+            >
+              ≈{fmtDeltaCompact(runway)}
+            </span>
+          )}
         </div>
         <span className="whitespace-nowrap text-[11px] text-muted-foreground tnum">
           {bucket.reset_ts ? fmtDelta(bucket.reset_ts - nowSec) : "Idle"}
@@ -362,6 +374,7 @@ export default function App() {
     document.title = soonest
       ? `${pct}% · ${fmtDeltaCompact(soonest - nowSec)} — AGY`
       : `${pct}% — AGY`;
+    paintFavicon(pct, pct >= 20 ? "ok" : pct > 0 ? "warn" : "empty");
   }, [data, pool.bestAccount, nowSec]);
 
   // Keyboard shortcuts (disabled while detail dialog, modifier key, or input is active)
@@ -1023,6 +1036,11 @@ export default function App() {
             </div>
           )}
         </section>
+
+        {/* Seven-day forecast — when the pool runs dry and when it refills */}
+        {data && accounts.length > 0 && (
+          <Projection accounts={accounts} nowSec={nowSec} tz={tz} />
+        )}
 
         {/* Continuous-Grid Open-Canvas Reset Schedule */}
         {data && (
