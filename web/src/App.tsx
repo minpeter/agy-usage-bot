@@ -149,19 +149,31 @@ function BucketRow({
   }
 
   if (bucket.disabled) {
+    // Same three-part rhythm as a live bucket (label row / bar / meta row) so the two
+    // model columns in a card line up instead of drifting apart.
     return (
-      <div className="space-y-0.5">
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-muted-foreground">{label}</span>
+      <div className="space-y-1">
+        <div className="flex h-5 items-baseline justify-between gap-2">
           <span
-            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
-            title="This window unlocks on its own once the weekly quota resets"
+            className={cn(
+              "text-xs",
+              isWeekly ? "font-medium text-muted-foreground" : "text-muted-foreground"
+            )}
           >
-            <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-            After weekly reset
+            {label}
+          </span>
+          <span className="whitespace-nowrap text-[11px] text-muted-foreground tnum">
+            {bucket.reset_ts ? fmtDelta(bucket.reset_ts - nowSec) : null}
           </span>
         </div>
         <DisabledTrack size={isWeekly ? "primary" : "secondary"} />
+        <div
+          className="flex h-4 items-center gap-1 text-[11px] text-muted-foreground"
+          title="This window unlocks on its own once the weekly quota resets"
+        >
+          <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+          After weekly reset
+        </div>
       </div>
     );
   }
@@ -172,7 +184,7 @@ function BucketRow({
 
   return (
     <div className="space-y-1">
-      <div className="flex items-baseline justify-between gap-2">
+      <div className="flex h-5 items-baseline justify-between gap-2">
         <div className="flex items-baseline gap-2 whitespace-nowrap">
           <span
             className={cn(
@@ -202,28 +214,30 @@ function BucketRow({
         targetPct={targetPct}
         urgent={urgent}
       />
-      {(forecast || bucket.rate) && (
-        <div className="flex items-baseline justify-between gap-2 text-[11px] tnum">
+      {/* Fixed-height meta row: buckets with no forecast still reserve the space, which is
+          what keeps the sibling column's rows on the same baseline. */}
+      <div className="flex h-4 items-baseline justify-between gap-2 text-[11px] tnum">
+        {forecast && (
           <span
             className={cn(
               "truncate",
               urgent ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground"
             )}
           >
-            {forecast ? forecast.summary : ""}
+            {forecast.summary}
           </span>
-          {bucket.rate && (
-            <span
-              className={cn(
-                "shrink-0 font-mono",
-                urgent ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground"
-              )}
-            >
-              {burnLabel(bucket.rate)}
-            </span>
-          )}
-        </div>
-      )}
+        )}
+        {bucket.rate && (
+          <span
+            className={cn(
+              "ml-auto shrink-0 font-mono",
+              urgent ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground"
+            )}
+          >
+            {burnLabel(bucket.rate)}
+          </span>
+        )}
+      </div>
     </div>
   );
 }
