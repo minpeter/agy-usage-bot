@@ -57,11 +57,11 @@ export function ResetTimeline({
         </div>
         <div className="flex items-center gap-4 text-[11px] text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
-            <ModelGlyph kind="gemini" className="h-3 w-3 text-foreground" />
+            <ModelGlyph kind="gemini" className="h-3.5 w-3.5 text-foreground" />
             <span>Gemini</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <ModelGlyph kind="claude" className="h-3 w-3 text-foreground" />
+            <ModelGlyph kind="claude" className="h-3.5 w-3.5 text-foreground" />
             <span>Claude·GPT</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
@@ -284,7 +284,7 @@ export function ResetTimeline({
                             >
                               <ModelGlyph
                                 kind={isClaude ? "claude" : "gemini"}
-                                className="h-3 w-3 drop-shadow-[0_0_2px_var(--background)]"
+                                className="h-3.5 w-3.5 drop-shadow-[0_0_2px_var(--background)]"
                               />
                             </span>
                           );
@@ -306,7 +306,7 @@ export function ResetTimeline({
                             <ModelGlyph
                               kind={isClaude ? "claude" : "gemini"}
                               className={cn(
-                                "h-2 w-2",
+                                "h-2.5 w-2.5",
                                 recoversFull
                                   ? "text-emerald-600 dark:text-emerald-400"
                                   : "text-foreground"

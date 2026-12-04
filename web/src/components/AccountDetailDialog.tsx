@@ -2,6 +2,7 @@ import { Copy, Lock } from "lucide-react";
 import { toast } from "sonner";
 import { AgyLogo } from "@/components/AgyLogo";
 import { DisabledTrack, QuotaBar, StatusDot } from "@/components/QuotaPrimitives";
+import { ModelGlyph, modelKind } from "@/components/ModelGlyph";
 import { Sparkline } from "@/components/Sparkline";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { copyText } from "@/lib/clipboard";
@@ -91,7 +92,8 @@ export function AccountDetailDialog({
                   );
                   return (
                     <div key={g.name} className={gIdx > 0 ? "pt-3" : "py-3"}>
-                      <div className="mb-2 text-[13px] font-semibold tracking-tight text-foreground">
+                      <div className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold tracking-tight text-foreground">
+                        <ModelGlyph kind={modelKind(g.name)} className="h-4 w-4" />
                         {g.name}
                       </div>
                       <div className="space-y-3">

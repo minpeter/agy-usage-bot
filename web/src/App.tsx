@@ -22,6 +22,7 @@ import { AccountDetailDialog } from "@/components/AccountDetailDialog";
 import { AgyLogo } from "@/components/AgyLogo";
 import { DisabledTrack, QuotaBar, StatusDot } from "@/components/QuotaPrimitives";
 import { ResetTimeline } from "@/components/ResetTimeline";
+import { ModelGlyph, modelKind } from "@/components/ModelGlyph";
 import { copyText } from "@/lib/clipboard";
 import {
   accountScore,
@@ -793,7 +794,10 @@ export default function App() {
                           );
                           return (
                             <div key={g.name} className="space-y-2.5">
-                              <div className="text-xs font-medium text-muted-foreground">{g.name}</div>
+                              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                                <ModelGlyph kind={modelKind(g.name)} className="h-3.5 w-3.5" />
+                                {g.name}
+                              </div>
                               <div className="space-y-3.5">
                                 {ordered.map((b) => (
                                   <BucketRow key={b.id} bucket={b} nowSec={nowSec} tz={tz} />
