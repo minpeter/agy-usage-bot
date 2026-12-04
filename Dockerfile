@@ -5,7 +5,7 @@ RUN bun install --frozen-lockfile
 COPY web/ ./
 RUN bun run build
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 WORKDIR /app
 RUN groupadd -r agybot && useradd -r -g agybot -d /var/lib/agy-usage-bot agybot \
     && mkdir -p /var/lib/agy-usage-bot /etc/agy-usage-bot \
