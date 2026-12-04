@@ -328,7 +328,10 @@ export default function App() {
   const accounts = data?.accounts ?? [];
   const pool = useMemo(() => computePoolStats(accounts), [accounts]);
   const hideDomain = useMemo(() => allShareDomain(accounts), [accounts]);
-  const showToolbar = accounts.length >= 5;
+  // Filter tabs appear as soon as there is more than one account to choose between;
+  // the search box only earns its space once the list gets long.
+  const showTabs = accounts.length >= 2;
+  const showSearch = accounts.length >= 4;
   const effectiveView: "cards" | "table" =
     params.view === "auto" ? (accounts.length >= 5 ? "table" : "cards") : params.view;
 
@@ -370,7 +373,7 @@ export default function App() {
         if (e.key === "Escape") (e.target as HTMLElement).blur();
         return;
       }
-      if (e.key === "/" && showToolbar) {
+      if (e.key === "/" && showSearch) {
         e.preventDefault();
         searchRef.current?.focus();
       } else if (e.key === "r") {
@@ -385,7 +388,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cooldownLeft, data?.refreshing, refreshMutation, selectedEmail, setParams, showToolbar]);
+  }, [cooldownLeft, data?.refreshing, refreshMutation, selectedEmail, setParams, showSearch]);
 
   const filtered = useMemo(() => {
     const q = params.q.trim().toLowerCase();
@@ -616,7 +619,8 @@ export default function App() {
                   All exhausted
                 </div>
               )}
-              <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tnum">
+              {/* Counts live in the filter tabs below, so the hero only states the verdict. */}
+              <p className="mt-2 text-xs tnum">
                 <span
                   className={cn(
                     "font-medium",
@@ -624,13 +628,6 @@ export default function App() {
                   )}
                 >
                   {verdict.text}
-                </span>
-                <span aria-hidden="true" className="text-border">
-                  ·
-                </span>
-                <span className="text-muted-foreground">
-                  {pool.active} of {pool.total} usable
-                  {pool.exhausted > 0 ? ` · ${pool.exhausted} exhausted` : ""}
                 </span>
               </p>
             </div>
@@ -682,12 +679,13 @@ export default function App() {
         {/* Accounts Section — unified open-canvas hairline list (zero stacked rounded card boxes) */}
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            {showToolbar ? (
+            {showTabs ? (
               <div className="flex items-center gap-4 text-xs">
+                <h2 className="sr-only">Accounts</h2>
                 {(
                   [
                     { id: "all", label: "All", count: pool.total },
-                    { id: "usable", label: "Active", count: pool.active },
+                    { id: "usable", label: "Usable", count: pool.active },
                     { id: "exhausted", label: "Exhausted", count: pool.exhausted },
                   ] as const
                 ).map((tab) => {
@@ -718,7 +716,7 @@ export default function App() {
             )}
 
             <div className="flex items-center gap-2">
-              {showToolbar && (
+              {showSearch && (
                 <div className="relative">
                   <Search
                     className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"

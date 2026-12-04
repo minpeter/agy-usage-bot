@@ -220,6 +220,9 @@ export function ResetTimeline({
                     key={email}
                     type="button"
                     onClick={() => onSelectAccount(email)}
+                    aria-label={`${shortEmail(email)}. Weekly resets: ${events
+                      .map((ev) => `${ev.group} ${formatResetClock(ev.reset_ts, nowSec, tz)}`)
+                      .join(", ")}. Open account details.`}
                     className="group relative -mx-2 grid w-[calc(100%+1rem)] cursor-pointer grid-cols-1 gap-2 rounded-lg px-2 py-3 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:grid-cols-[144px_1fr_150px] md:items-center md:gap-5"
                   >
                     {/* Account label — the subline carries the next reset's real numbers */}
