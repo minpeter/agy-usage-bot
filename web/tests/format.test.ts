@@ -10,6 +10,7 @@ import {
   fmtDelta,
   formatResetClock,
   pacingTargetPct,
+  poolDryTs,
   poolPlan,
   projectPool,
   runwaySecs,
@@ -496,5 +497,32 @@ describe("pool stats & helpers", () => {
 
     // The default stays a week so the reset schedule is unaffected
     expect(buildMidnightCalendar(nowSec, tz).endTs).toBe(nowSec + 7 * 86400);
+  });
+
+  test("poolDryTs finds when the last account gives out", () => {
+    const now = 1_900_000_000;
+    const acc = (email: string, pct: number, rate: number, resetInH = 100): AccountUsage => ({
+      email,
+      status: "ok",
+      fail_streak: 0,
+      last_seen: now,
+      last_post: now,
+      groups: [
+        {
+          name: "Gemini",
+          buckets: [
+            makeBucket({ pct, reset_ts: now + resetInH * 3600, rate_pct_per_hour: rate }),
+          ],
+        },
+      ],
+    });
+
+    // The later of the two depletion points wins (10%/h -> 2h, 20%/h -> 1h)
+    expect(poolDryTs([acc("a@x.com", 20, 10), acc("b@x.com", 20, 20)], now)).toBe(now + 2 * 3600);
+    // An idle account that never burns means the pool never goes quiet
+    expect(poolDryTs([acc("a@x.com", 20, 10), acc("b@x.com", 50, 0)], now)).toBeNull();
+    // A reset that lands before depletion prevents the dry-out
+    expect(poolDryTs([acc("a@x.com", 20, 10, 1)], now)).toBeNull();
+    expect(poolDryTs([], now)).toBeNull();
   });
 });

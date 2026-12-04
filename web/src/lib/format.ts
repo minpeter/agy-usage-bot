@@ -566,6 +566,52 @@ export function forecastHorizonSecs(basisSecs: number): number {
   return Math.max(12 * 3600, Math.min(72 * 3600, basisSecs * 2));
 }
 
+export interface AccountSeries {
+  email: string;
+  points: { ts: number; pct: number }[];
+}
+
+/** Per-account weekly trajectory, so the decline is visible account by account. */
+export function projectSeries(
+  accounts: AccountUsage[],
+  nowSec: number,
+  days: number,
+  stepSecs = 900
+): AccountSeries[] {
+  const drivers = weeklyDrivers(accounts);
+  const end = nowSec + days * 86400;
+  return drivers.map((d) => {
+    const points: { ts: number; pct: number }[] = [];
+    for (let ts = nowSec; ts <= end; ts += stepSecs) {
+      const pct = Math.max(
+        0,
+        Math.min(
+          100,
+          d.reset && ts >= d.reset
+            ? 100 - d.rate * ((ts - d.reset) / 3600)
+            : d.pct - d.rate * ((ts - nowSec) / 3600)
+        )
+      );
+      points.push({ ts, pct });
+    }
+    return { email: d.email, points };
+  });
+}
+
+/** The moment the pool falls silent (last account reaching zero), if it does. */
+export function poolDryTs(accounts: AccountUsage[], nowSec: number): number | null {
+  const drivers = weeklyDrivers(accounts);
+  let last: number | null = null;
+  for (const d of drivers) {
+    if (d.pct <= 0.5) continue;
+    if (d.rate <= 0) return null; // something holds forever
+    const dry = nowSec + (d.pct / d.rate) * 3600;
+    if (d.reset && dry >= d.reset) return null; // refilled before running out
+    last = last === null ? dry : Math.max(last, dry);
+  }
+  return last;
+}
+
 export interface ProjectionPoint {
   ts: number;
   /** Average weekly % across accounts (0-100). */
