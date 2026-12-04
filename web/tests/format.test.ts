@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   allShareDomain,
   buildMidnightCalendar,
+  burnBasisSecs,
   burnLabel,
+  forecastHorizonSecs,
   computePoolStats,
   evaluateForecast,
   fmtDelta,
@@ -442,5 +444,42 @@ describe("pool stats & helpers", () => {
     expect(merged[0].kind).toBe("refill");
     expect(merged[0].emails.length).toBe(3);
     expect(merged[0].usable).toBe(3);
+  });
+
+  test("burnBasisSecs reports the shortest observed window and horizon stays bounded", () => {
+    const now = 1_900_000_000;
+    const withHistory = (email: string, spanH: number): AccountUsage => ({
+      email,
+      status: "ok",
+      fail_streak: 0,
+      last_seen: now,
+      last_post: now,
+      groups: [
+        {
+          name: "Gemini",
+          buckets: [
+            makeBucket({
+              pct: 50,
+              reset_ts: now + 86400,
+              history: [
+                [now - spanH * 3600, 60],
+                [now, 50],
+              ],
+            }),
+          ],
+        },
+      ],
+    });
+
+    // The weakest account sets the confidence of the whole forecast
+    expect(burnBasisSecs([withHistory("a@x.com", 22), withHistory("b@x.com", 4)])).toBe(4 * 3600);
+    expect(burnBasisSecs([withHistory("a@x.com", 22)])).toBe(22 * 3600);
+    expect(burnBasisSecs([])).toBe(0);
+    expect(burnBasisSecs([{ ...withHistory("c@x.com", 0), groups: [] }])).toBe(0);
+
+    expect(forecastHorizonSecs(0)).toBe(24 * 3600);
+    expect(forecastHorizonSecs(2 * 3600)).toBe(12 * 3600); // floor
+    expect(forecastHorizonSecs(22 * 3600)).toBe(44 * 3600);
+    expect(forecastHorizonSecs(100 * 3600)).toBe(72 * 3600); // ceiling
   });
 });

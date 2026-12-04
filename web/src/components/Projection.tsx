@@ -1,7 +1,9 @@
 import { useMemo } from "react";
 import {
   buildMidnightCalendar,
+  burnBasisSecs,
   fmtDeltaCompact,
+  forecastHorizonSecs,
   formatResetClock,
   projectPool,
   poolPlan,
@@ -29,6 +31,8 @@ export function Projection({
 }) {
   const points = useMemo(() => projectPool(accounts, nowSec), [accounts, nowSec]);
   const plan = useMemo(() => poolPlan(accounts, nowSec), [accounts, nowSec]);
+  const basisSecs = useMemo(() => burnBasisSecs(accounts), [accounts]);
+  const horizonSecs = forecastHorizonSecs(basisSecs);
   const { bands, rangeLabel } = useMemo(() => buildMidnightCalendar(nowSec, tz), [nowSec, tz]);
 
   if (points.length < 2) return null;
@@ -39,10 +43,24 @@ export function Projection({
   const x = (ts: number) => ((ts - startTs) / span) * 100;
   const y = (pct: number) => H - (Math.max(0, Math.min(100, pct)) / 100) * H;
 
-  const line = points
-    .map((p, i) => `${i === 0 ? "M" : "L"}${x(p.ts).toFixed(2)},${y(p.pct).toFixed(2)}`)
-    .join(" ");
+  const toPath = (pts: typeof points) =>
+    pts
+      .map((p, i) => `${i === 0 ? "M" : "L"}${x(p.ts).toFixed(2)},${y(p.pct).toFixed(2)}`)
+      .join(" ");
+
+  // Everything past twice the observed history is extrapolation, so it is drawn
+  // dashed instead of pretending to be a measurement.
+  const horizonTs = nowSec + horizonSecs;
+  const splitIdx = points.findIndex((p) => p.ts >= horizonTs);
+  const measured = splitIdx < 0 ? points : points.slice(0, splitIdx + 1);
+  const projected = splitIdx < 0 ? [] : points.slice(splitIdx);
+
+  const line = toPath(points);
   const area = `${line} L100,${H} L0,${H} Z`;
+  const measuredLine = toPath(measured);
+  const projectedLine = projected.length > 1
+    ? toPath(projected).replace(/^M/, "L")
+    : "";
 
   // Stretches with no usable account at all.
   const dry: { left: number; width: number }[] = [];
@@ -70,7 +88,8 @@ export function Projection({
           <span className="text-xs text-muted-foreground tnum">{rangeLabel}</span>
         </div>
         <span className="text-[11px] text-muted-foreground">
-          at the current burn rate — a forecast, not a promise
+          {basisSecs > 0 ? `burn measured over ${fmtDeltaCompact(basisSecs)}` : "no burn history yet"}
+          {" · dashed = extrapolated"}
         </span>
       </div>
 
@@ -113,13 +132,36 @@ export function Projection({
                 ))}
                 <path d={area} className="fill-foreground/[0.07]" />
                 <path
-                  d={line}
+                  d={measuredLine}
                   fill="none"
                   strokeWidth={1.5}
                   vectorEffect="non-scaling-stroke"
                   className="stroke-foreground"
                   strokeLinejoin="round"
                 />
+                {projectedLine && (
+                  <path
+                    d={projectedLine}
+                    fill="none"
+                    strokeWidth={1.5}
+                    strokeDasharray="3 3"
+                    vectorEffect="non-scaling-stroke"
+                    className="stroke-foreground/55"
+                    strokeLinejoin="round"
+                  />
+                )}
+                {splitIdx > 0 && (
+                  <line
+                    x1={x(horizonTs)}
+                    y1={0}
+                    x2={x(horizonTs)}
+                    y2={H}
+                    strokeWidth={1}
+                    strokeDasharray="2 4"
+                    vectorEffect="non-scaling-stroke"
+                    className="stroke-border"
+                  />
+                )}
               </svg>
               {emptyNow && (
                 <span className="absolute left-0 top-0 rounded-[3px] bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
@@ -148,8 +190,14 @@ export function Projection({
 
         {plan.length > 0 && (
           <ul className="mt-3 space-y-1 text-[11px] tnum">
-            {plan.map((ev) => (
-              <li key={`${ev.ts}-${ev.kind}`} className="flex items-baseline gap-2">
+            {plan.map((ev) => {
+              const beyond = ev.ts > horizonTs;
+              return (
+              <li
+                key={`${ev.ts}-${ev.kind}`}
+                title={beyond ? "Beyond the measured burn window — extrapolated" : undefined}
+                className={cn("flex items-baseline gap-2", beyond && "opacity-60")}
+              >
                 <span className="w-20 shrink-0 text-muted-foreground">
                   {formatResetClock(ev.ts, nowSec, tz)}
                 </span>
@@ -170,7 +218,8 @@ export function Projection({
                   · {ev.usable} usable · in {fmtDeltaCompact(ev.ts - nowSec)}
                 </span>
               </li>
-            ))}
+              );
+            })}
             <li className="flex items-baseline gap-2 text-muted-foreground">
               <span className="w-20 shrink-0">now</span>
               <span className="w-14 shrink-0 font-medium text-foreground">

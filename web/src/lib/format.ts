@@ -537,6 +537,30 @@ export function runwaySecs(bucket: Bucket, nowSec: number): number | null {
   const secs = Math.min(fromBurn, untilReset);
   return secs > 0 ? secs : null;
 }
+/**
+ * How much observed history backs the burn rate, in seconds (0 when nothing has
+ * been sampled). The 7-day forecast is only as good as this window.
+ */
+export function burnBasisSecs(accounts: AccountUsage[]): number {
+  let minSpan: number | null = null;
+  for (const acc of accounts) {
+    for (const g of acc.groups) {
+      const wk = g.buckets.find((b) => b.window === "weekly" && !b.disabled);
+      if (!wk || !wk.history || wk.history.length < 2) continue;
+      const span = wk.history[wk.history.length - 1][0] - wk.history[0][0];
+      if (span <= 0) continue;
+      minSpan = minSpan === null ? span : Math.min(minSpan, span);
+    }
+  }
+  return minSpan ?? 0;
+}
+
+/** Where extrapolation begins: twice the observed window, bounded to 12h–72h. */
+export function forecastHorizonSecs(basisSecs: number): number {
+  if (basisSecs <= 0) return 24 * 3600;
+  return Math.max(12 * 3600, Math.min(72 * 3600, basisSecs * 2));
+}
+
 export interface ProjectionPoint {
   ts: number;
   /** Average weekly % across accounts (0-100). */
