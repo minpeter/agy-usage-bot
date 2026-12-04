@@ -309,13 +309,22 @@ def _zone_from_iana(name):
     return zoneinfo.ZoneInfo(str(name))
 
 
+def _svg_tz(payload):
+    """Resolve the server tzinfo for SVG timestamps (IANA zone, else fixed tz_offset_min, else UTC)."""
+    try:
+        return _zone_from_iana(payload.get("tz_iana"))
+    except Exception:
+        pass
+    try:
+        offset_min = int(payload.get("tz_offset_min") or 0)
+        return dt.timezone(dt.timedelta(minutes=offset_min))
+    except (TypeError, ValueError):
+        return dt.timezone.utc
+
+
 def _svg_clock(ts, payload):
     """Locale-free HH:MM in the server's zone, for the share card."""
-    try:
-        tz_obj = _zone_from_iana(payload.get("tz_iana"))
-        moment = dt.datetime.fromtimestamp(int(ts), dt.timezone.utc).astimezone(tz_obj)
-    except Exception:
-        moment = dt.datetime.fromtimestamp(int(ts), dt.timezone.utc)
+    moment = dt.datetime.fromtimestamp(int(ts), dt.timezone.utc).astimezone(_svg_tz(payload))
     return moment.strftime("%a %H:%M")
 
 
@@ -340,18 +349,14 @@ def build_state_svg(payload, theme="dark"):
     width = 720
     height = header_h + row_h * max(1, len(accounts)) + 28
 
-    stamp = dt.datetime.fromtimestamp(payload.get("generated_at", 0), dt.timezone.utc)
-    try:
-        tz_obj = _zone_from_iana(payload.get("tz_iana"))
-        stamp = stamp.astimezone(tz_obj)
-    except Exception:
-        pass
+    stamp = dt.datetime.fromtimestamp(payload.get("generated_at", 0), dt.timezone.utc).astimezone(_svg_tz(payload))
     when = stamp.strftime("%Y-%m-%d %H:%M")
 
     best = next((a["email"] for a in accounts if a.get("status") in ("ok", "low")), None)
+    acct_noun = "account" if len(accounts) == 1 else "accounts"
     head_sub = (
         "use %s" % _svg_short_email(best) if best else "nothing usable"
-    ) + " · %d accounts · %s (%s)" % (len(accounts), when, payload.get("tz", "UTC"))
+    ) + " · %d %s · %s (%s)" % (len(accounts), acct_noun, when, payload.get("tz", "UTC"))
 
     parts = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" '
@@ -1026,7 +1031,7 @@ def resolve_static_dir():
 
 def make_handler(refresh_runner=None):
     class Handler(BaseHTTPRequestHandler):
-        def _send(self, code, body, content_type, extra_headers=None, cache_control="no-store"):
+        def _send(self, code, body, content_type, extra_headers=None, cache_control="no-store", send_body=True):
             data = body.encode("utf-8") if isinstance(body, str) else body
             self.send_response(code)
             self.send_header("Content-Type", content_type)
@@ -1036,19 +1041,20 @@ def make_handler(refresh_runner=None):
             for k, v in (extra_headers or {}).items():
                 self.send_header(k, v)
             self.end_headers()
-            try:
-                self.wfile.write(data)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+            if send_body:
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
-        def _serve_static(self, rel_path):
+        def _serve_static(self, rel_path, send_body=True):
             sdir = resolve_static_dir()
             if not sdir:
                 return False
             rel = rel_path.lstrip("/") or "index.html"
             target = os.path.realpath(os.path.join(sdir, rel))
             if not (target == sdir or target.startswith(sdir + os.sep)):
-                self._send(403, '{"error":"forbidden"}\n', "application/json; charset=utf-8")
+                self._send(403, '{"error":"forbidden"}\n', "application/json; charset=utf-8", send_body=send_body)
                 return True
             if not os.path.isfile(target):
                 return False
@@ -1059,30 +1065,31 @@ def make_handler(refresh_runner=None):
                 ctype += "; charset=utf-8"
             cc = "public, max-age=31536000, immutable" if rel.startswith("assets/") else "no-cache"
             with open(target, "rb") as f:
-                self._send(200, f.read(), ctype, cache_control=cc)
+                self._send(200, f.read(), ctype, cache_control=cc, send_body=send_body)
             return True
 
-        def _require_auth(self):
+        def _require_auth(self, send_body=True):
             settings = load_web_settings()
             if _check_basic_auth(self.headers.get("Authorization"), settings["basic_auth"]):
                 return True
             self._send(401, "Unauthorized\n", "text/plain; charset=utf-8",
-                       {"WWW-Authenticate": 'Basic realm="AGY Usage"'})
+                       {"WWW-Authenticate": 'Basic realm="AGY Usage"'}, send_body=send_body)
             return False
 
-        def do_GET(self):
+        def _handle_get(self, send_body=True):
             path = urlparse(self.path).path
             if path == "/healthz":
-                return self._send(200, '{"ok":true}\n', "application/json; charset=utf-8")
-            if not self._require_auth():
+                return self._send(200, '{"ok":true}\n', "application/json; charset=utf-8", send_body=send_body)
+            if not self._require_auth(send_body=send_body):
                 return
             if path == "/api/usage":
                 try:
                     payload = build_usage_payload()
                 except Exception:
                     traceback.print_exc(file=sys.stderr)
-                    return self._send(500, '{"error":"internal error"}\n', "application/json; charset=utf-8")
-                return self._send(200, json.dumps(payload), "application/json; charset=utf-8")
+                    return self._send(500, '{"error":"internal error"}\n', "application/json; charset=utf-8",
+                                      send_body=send_body)
+                return self._send(200, json.dumps(payload), "application/json; charset=utf-8", send_body=send_body)
             if path == "/state.svg":
                 theme = "light" if "light" in (urlparse(self.path).query or "") else "dark"
                 try:
@@ -1090,16 +1097,22 @@ def make_handler(refresh_runner=None):
                     svg = build_state_svg(payload, theme)
                 except Exception:
                     traceback.print_exc(file=sys.stderr)
-                    return self._send(500, "internal error\n", "text/plain; charset=utf-8")
+                    return self._send(500, "internal error\n", "text/plain; charset=utf-8", send_body=send_body)
                 return self._send(200, svg, "image/svg+xml; charset=utf-8",
-                                  {"Cache-Control": "no-cache"})
+                                  cache_control="no-cache", send_body=send_body)
             if path == "/" or path == "/index.html":
-                if self._serve_static("index.html"):
+                if self._serve_static("index.html", send_body=send_body):
                     return
-                return self._send(200, HTML_PAGE, "text/html; charset=utf-8")
-            if self._serve_static(path):
+                return self._send(200, HTML_PAGE, "text/html; charset=utf-8", send_body=send_body)
+            if self._serve_static(path, send_body=send_body):
                 return
-            self._send(404, '{"error":"not found"}\n', "application/json; charset=utf-8")
+            self._send(404, '{"error":"not found"}\n', "application/json; charset=utf-8", send_body=send_body)
+
+        def do_GET(self):
+            self._handle_get(send_body=True)
+
+        def do_HEAD(self):
+            self._handle_get(send_body=False)
 
         def do_POST(self):
             path = urlparse(self.path).path

@@ -360,6 +360,7 @@ export default function App() {
     const best = pool.bestAccount;
     if (!best) {
       document.title = "0% Exhausted — AGY";
+      paintFavicon(0, "empty");
       return;
     }
     const activeBuckets = best.groups

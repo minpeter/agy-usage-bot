@@ -128,12 +128,16 @@ def tz_now(now):
     return now.astimezone(_runtime["tz"])
 
 
+def redact(value):
+    text = str(value)
+    for secret in _secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
 def log(msg):
-    msg = str(msg)
-    for s in _secrets:
-        if s:
-            msg = msg.replace(s, "***")
-    print("agy-usage-bot: " + msg, file=sys.stderr)
+    print("agy-usage-bot: " + redact(msg), file=sys.stderr)
 
 
 # ----------------------------------------------------------------- config
@@ -687,18 +691,21 @@ def _http_post_json(url, payload, label_name, check_telegram_ok=False):
         except urllib.error.HTTPError as e:
             hdr_retry = e.headers.get("Retry-After") if e.headers else None
             try:
-                err = json.loads(e.read().decode() or "{}")
+                parsed = json.loads(e.read().decode() or "{}")
+                err = parsed if isinstance(parsed, dict) else {}
             except Exception:
                 err = {}
             finally:
                 e.close()
             desc = err.get("description") or err.get("message") or e.reason
             if e.code == 429:
-                retry_after = (err.get("parameters", {}).get("retry_after")
+                params = err.get("parameters")
+                params = params if isinstance(params, dict) else {}
+                retry_after = (params.get("retry_after")
                                or err.get("retry_after") or hdr_retry or delay)
                 try:
                     wait = min(60, int(float(retry_after)) + 1)
-                except ValueError:
+                except (TypeError, ValueError):
                     wait = delay
             elif e.code < 500:
                 log("%s HTTP %d: %s (not retrying)" % (label_name, e.code, desc))
@@ -730,6 +737,8 @@ def send_slack(webhook_url, text):
 
 def send_notifications(notifiers, text):
     """Send to all configured channels; return True if every channel succeeded."""
+    # CLI/API errors can echo credentials. Redact centrally so no notifier can leak one.
+    text = redact(text)
     all_ok = True
     for n in notifiers:
         kind = n["type"]

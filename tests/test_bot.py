@@ -624,6 +624,35 @@ class BotTest(unittest.TestCase):
         self.assertNotIn("fail_streak", acc)
         self.assertNotIn("last_error_alert", acc)
 
+    def test_send_notifications_redacts_secrets_and_handles_non_dict_http_errors(self):
+        import io as _io
+        import unittest.mock as _mock
+        import urllib.error as _uerr
+
+        notifiers = bot.get_config()
+        Telegram.requests.clear()
+        self.assertTrue(bot.send_notifications(notifiers, "leaked token: %s" % TOKEN))
+        self.assertEqual(len(Telegram.requests), 1)
+        sent = Telegram.requests[0][1]["text"]
+        self.assertNotIn(TOKEN, sent)
+        self.assertIn("***", sent)
+
+        # Non-dict JSON error and parameters=null on 429 must not raise AttributeError
+        def fake_urlopen(_req, timeout=None):
+            raise _uerr.HTTPError("http://example/hook", 429, "Too Many Requests", {}, _io.BytesIO(b'["rate limited"]'))
+
+        with _mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                _mock.patch("time.sleep", return_value=None):
+            self.assertFalse(bot._http_post_json("http://example/hook", {"text": "hi"}, "slack"))
+
+        def fake_urlopen_null_params(_req, timeout=None):
+            raise _uerr.HTTPError("http://example/hook", 429, "Too Many Requests", {},
+                                  _io.BytesIO(b'{"parameters": null, "description": "slow down"}'))
+
+        with _mock.patch("urllib.request.urlopen", side_effect=fake_urlopen_null_params), \
+                _mock.patch("time.sleep", return_value=None):
+            self.assertFalse(bot._http_post_json("http://example/hook", {"text": "hi"}, "telegram"))
+
 
 if __name__ == "__main__":
     unittest.main()

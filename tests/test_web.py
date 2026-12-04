@@ -247,6 +247,43 @@ class WebTest(unittest.TestCase):
         # Account text must be escaped, never injected raw
         self.assertNotIn("<script", body.lower())
 
+    def test_head_requests_cache_control_pluralization_and_fixed_tz_offset_svg(self):
+        code_h, hdrs_h, body_h = self.req("/healthz", method="HEAD")
+        self.assertEqual(code_h, 200)
+        self.assertEqual(body_h, "")
+        self.assertGreater(int(hdrs_h.get("Content-Length", "0")), 0)
+
+        code_root, _, body_root = self.req("/", method="HEAD")
+        self.assertEqual(code_root, 200)
+        self.assertEqual(body_root, "")
+
+        req = urllib.request.Request("http://127.0.0.1:%d/state.svg" % self.port, method="GET")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            cc_headers = resp.headers.get_all("Cache-Control")
+            self.assertEqual(cc_headers, ["no-cache"])
+
+        # Single account noun + fixed tz_offset_min fallback when tz_iana is None
+        # 2026-12-04 00:00:00 UTC == 2026-12-04 09:00 in UTC+9
+        ts = int(dt.datetime(2026, 12, 4, 0, 0, tzinfo=UTC).timestamp())
+        reset_ts = int(dt.datetime(2026, 12, 4, 3, 30, tzinfo=UTC).timestamp())
+        svg_fixed = web.build_state_svg({
+            "generated_at": ts,
+            "tz": "UTC+9",
+            "tz_iana": None,
+            "tz_offset_min": 540,
+            "accounts": [{
+                "email": "alice@gmail.com",
+                "status": "ok",
+                "groups": [{
+                    "name": "Gemini",
+                    "buckets": [{"window": "weekly", "pct": 80, "disabled": False, "reset_ts": reset_ts}],
+                }],
+            }],
+        })
+        self.assertIn("1 account · 2026-12-04 09:00 (UTC+9)", svg_fixed)
+        self.assertNotIn("1 accounts", svg_fixed)
+        self.assertIn("Fri 12:30", svg_fixed)
+
     def test_refresh_error_skips_cooldown(self):
         def failing_runner():
             raise OSError("boom")
