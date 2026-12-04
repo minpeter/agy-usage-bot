@@ -15,6 +15,9 @@ import { cn } from "@/lib/utils";
 
 const H = 104;
 
+/** How far ahead the chart looks. Two days is actionable; a week is speculation. */
+const WINDOW_DAYS = 2;
+
 /**
  * Seven days ahead at the current burn: the snapshot answers "what is left now",
  * this answers "when does the pool run dry". Resets show up as refills, so the
@@ -29,11 +32,14 @@ export function Projection({
   nowSec: number;
   tz: TzConfig;
 }) {
-  const points = useMemo(() => projectPool(accounts, nowSec), [accounts, nowSec]);
-  const plan = useMemo(() => poolPlan(accounts, nowSec), [accounts, nowSec]);
+  const points = useMemo(() => projectPool(accounts, nowSec, WINDOW_DAYS), [accounts, nowSec]);
+  const plan = useMemo(() => poolPlan(accounts, nowSec, WINDOW_DAYS), [accounts, nowSec]);
   const basisSecs = useMemo(() => burnBasisSecs(accounts), [accounts]);
   const horizonSecs = forecastHorizonSecs(basisSecs);
-  const { bands, rangeLabel } = useMemo(() => buildMidnightCalendar(nowSec, tz), [nowSec, tz]);
+  const { bands, rangeLabel } = useMemo(
+    () => buildMidnightCalendar(nowSec, tz, WINDOW_DAYS),
+    [nowSec, tz]
+  );
 
   if (points.length < 2) return null;
 
@@ -77,19 +83,23 @@ export function Projection({
   }
 
   const emptyNow = points[0].usable === 0;
+  const widestDry = dry.reduce<{ left: number; width: number } | null>(
+    (best, d) => (d.width >= 18 && (!best || d.width > best.width) ? d : best),
+    null
+  );
 
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div className="flex items-baseline gap-2.5">
           <h2 className="text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
-            Next 7 days
+            Next {WINDOW_DAYS} days
           </h2>
           <span className="text-xs text-muted-foreground tnum">{rangeLabel}</span>
         </div>
         <span className="text-[11px] text-muted-foreground">
           {basisSecs > 0 ? `burn measured over ${fmtDeltaCompact(basisSecs)}` : "no burn history yet"}
-          {" · dashed = extrapolated"}
+          {projectedLine ? " · dashed = extrapolated" : ""}
         </span>
       </div>
 
@@ -163,6 +173,14 @@ export function Projection({
                   />
                 )}
               </svg>
+              {widestDry && (
+                <span
+                  className="pointer-events-none absolute top-1/2 -translate-y-1/2 truncate px-2 text-center text-[10px] text-amber-700/80 dark:text-amber-400/70"
+                  style={{ left: `${widestDry.left}%`, width: `${widestDry.width}%` }}
+                >
+                  no usable account
+                </span>
+              )}
               {emptyNow && (
                 <span className="absolute left-0 top-0 rounded-[3px] bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
                   empty now

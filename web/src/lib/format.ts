@@ -169,19 +169,24 @@ export interface CalendarBand {
  * Build real midnight-aligned day bands in the server's configured timezone
  * spanning [nowSec .. midnight + 7 days], with zero DST skip/duplicate bugs.
  */
-export function buildMidnightCalendar(nowSec: number, tz: TzConfig): {
+export function buildMidnightCalendar(
+  nowSec: number,
+  tz: TzConfig,
+  days = 7
+): {
   startTs: number;
   endTs: number;
   bands: CalendarBand[];
   rangeLabel: string;
 } {
   const n = getZonedParts(nowSec, tz);
+  const dayCount = Math.max(1, Math.ceil(days));
   const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
   // 9 midnight boundaries covering [nowSec .. nowSec + 7d] (up to 8 calendar days, e.g. Thu 3 .. Thu 10)
   const midnights: { ts: number; year: number; month: number; day: number; weekday: string }[] = [];
-  for (let i = 0; i <= 8; i++) {
+  for (let i = 0; i <= dayCount + 1; i++) {
     const cal = new Date(Date.UTC(n.year, n.month - 1, n.day + i));
     const y = cal.getUTCFullYear();
     const m = cal.getUTCMonth() + 1;
@@ -191,12 +196,12 @@ export function buildMidnightCalendar(nowSec: number, tz: TzConfig): {
   }
 
   const startTs = nowSec;
-  const endTs = nowSec + 7 * 86400;
+  const endTs = nowSec + days * 86400;
   const totalSpan = Math.max(1, endTs - startTs);
 
   const bands: CalendarBand[] = [];
   let lastVisibleIdx = 0;
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < dayCount + 1; i++) {
     const bStart = Math.max(startTs, midnights[i].ts);
     const bEnd = Math.min(endTs, midnights[i + 1].ts);
     if (bEnd <= bStart) continue;

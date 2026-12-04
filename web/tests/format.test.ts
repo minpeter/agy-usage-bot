@@ -482,4 +482,19 @@ describe("pool stats & helpers", () => {
     expect(forecastHorizonSecs(22 * 3600)).toBe(44 * 3600);
     expect(forecastHorizonSecs(100 * 3600)).toBe(72 * 3600); // ceiling
   });
+
+  test("buildMidnightCalendar honours a shorter window", () => {
+    // 2026-12-03 19:30 KST
+    const nowSec = Math.floor(Date.UTC(2026, 11, 3, 10, 30, 0) / 1000);
+    const tz = { iana: "Asia/Seoul", offsetMin: 540 };
+    const two = buildMidnightCalendar(nowSec, tz, 2);
+    expect(two.endTs).toBe(nowSec + 2 * 86400);
+    expect(two.rangeLabel).toBe("Dec 3 – Dec 5");
+    expect(two.bands.length).toBe(3); // today (partial) + Thu later today + Fri + Sat partial
+    const total = two.bands.reduce((sum, b) => sum + b.widthPct, 0);
+    expect(Math.abs(total - 100)).toBeLessThan(0.001);
+
+    // The default stays a week so the reset schedule is unaffected
+    expect(buildMidnightCalendar(nowSec, tz).endTs).toBe(nowSec + 7 * 86400);
+  });
 });
