@@ -37,8 +37,12 @@ if [ -f "$HERE/web/dist/index.html" ]; then
 elif { [ ! -f /opt/agy-usage-bot/web-dist/index.html ] || [ "${FETCH_WEB_DIST:-0}" = "1" ]; } && command -v curl >/dev/null 2>&1; then
   rm -rf /opt/agy-usage-bot/web-dist.new /opt/agy-usage-bot/web-dist.old
   mkdir -p /opt/agy-usage-bot/web-dist.new
-  if curl -fsSL --max-time 30 https://github.com/minpeter/agy-usage-bot/releases/latest/download/web-dist.tar.gz \
-      | tar -C /opt/agy-usage-bot/web-dist.new -xzf - 2>/dev/null \
+  DL_TMP="$(mktemp -d)"
+  REL_BASE="https://github.com/minpeter/agy-usage-bot/releases/latest/download"
+  if curl -fsSL --max-time 30 "$REL_BASE/web-dist.tar.gz" -o "$DL_TMP/web-dist.tar.gz" \
+      && curl -fsSL --max-time 15 "$REL_BASE/SHA256SUMS.txt" -o "$DL_TMP/SHA256SUMS.txt" \
+      && (cd "$DL_TMP" && if command -v sha256sum >/dev/null 2>&1; then sha256sum -c SHA256SUMS.txt >/dev/null; else shasum -a 256 -c SHA256SUMS.txt >/dev/null; fi) \
+      && tar -C /opt/agy-usage-bot/web-dist.new -xzf "$DL_TMP/web-dist.tar.gz" 2>/dev/null \
       && [ -f /opt/agy-usage-bot/web-dist.new/index.html ]; then
     chown -R root:root /opt/agy-usage-bot/web-dist.new
     chmod -R a+rX /opt/agy-usage-bot/web-dist.new
@@ -48,6 +52,7 @@ elif { [ ! -f /opt/agy-usage-bot/web-dist/index.html ] || [ "${FETCH_WEB_DIST:-0
   else
     rm -rf /opt/agy-usage-bot/web-dist.new
   fi
+  rm -rf "$DL_TMP"
 fi
 
 cat > /opt/agy-usage-bot/poll.sh <<EOF

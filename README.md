@@ -1,6 +1,7 @@
 # agy-usage-bot
 
 [![CI](https://github.com/minpeter/agy-usage-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/minpeter/agy-usage-bot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/minpeter/agy-usage-bot)](https://github.com/minpeter/agy-usage-bot/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
 [![No dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](#)
