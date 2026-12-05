@@ -39,6 +39,7 @@ import {
   fmtDelta,
   fmtDeltaCompact,
   formatResetClock,
+  getZonedParts,
   pacingTargetPct,
   runwaySecs,
   shortEmail,
@@ -382,6 +383,18 @@ export default function App() {
     [data?.tz_iana, data?.tz_offset_min]
   );
 
+  const laterDays = new Map<string, { date: ReturnType<typeof getZonedParts>; entries: typeof refills }>();
+  if (nextRefill) {
+    for (const refill of refills) {
+      if (refill.reset === nextRefill.reset) continue;
+      const date = getZonedParts(refill.reset, tz);
+      const key = [date.year, date.month, date.day].join("-");
+      const group = laterDays.get(key);
+      if (group) group.entries.push(refill);
+      else laterDays.set(key, { date, entries: [refill] });
+    }
+  }
+
   // Live browser tab title (e.g. "88% · 2h11m — AGY"); considers both Gemini & Claude·GPT
   useEffect(() => {
     if (!data) {
@@ -640,16 +653,19 @@ export default function App() {
             </>}
           </div>
         </div>
-        {nextRefill && refills.some(r => r.reset > nextRefill.reset) &&
-          <section className="refills" aria-label="Later expected refills">
-            <h2>Later refills</h2>
-            {refills.filter(r => r.reset > nextRefill.reset).map(r =>
-              <button key={r.key + r.email} onClick={() => setSelectedEmail(r.email)}>
-                <time dateTime={new Date(r.reset * 1000).toISOString()}>{formatResetClock(r.reset, nowSec, tz)}</time>
-                <span><strong>{familyName(r.key)}</strong><small>{shortEmail(r.email)}</small></span>
-                <ChevronRight size={15} />
-              </button>)}
-          </section>}
+        {laterDays.size > 0 && <section className="refills" aria-label="Later expected refills">
+          <h2>Later refills</h2>
+          {Array.from(laterDays, ([key, { date, entries }]) =>
+            <div className="refill-day" key={key}>
+              <h3>{date.weekday}<span>{date.month}/{date.day}</span></h3>
+              <div>{entries.map(r =>
+                <button key={r.key + r.email} onClick={() => setSelectedEmail(r.email)}>
+                  <time dateTime={new Date(r.reset * 1000).toISOString()}>{getZonedParts(r.reset, tz).hhmm}</time>
+                  <span><strong>{familyName(r.key)}</strong><small>{shortEmail(r.email)}</small></span>
+                  <ChevronRight size={14} />
+                </button>)}</div>
+            </div>)}
+        </section>}
         </div>
         {data && !nextRefill && <section className="family-list" aria-label="Usable accounts by model family">
           {families.map(({ key, usable, choice }) => {
@@ -665,7 +681,9 @@ export default function App() {
           <section className="register">
             <h2>Accounts</h2>
             <div className="register-tools">
-              <div className="filter-bank" role="group" aria-label="Filter account status">
+              {pool.total > 0 && params.status === "all" && (pool.exhausted === pool.total || pool.active === pool.total)
+                ? <span className="text-sm text-muted-foreground">{pool.total} {pool.exhausted === pool.total ? "exhausted" : "usable"}</span>
+                : <div className="filter-bank" role="group" aria-label="Filter account status">
                 {(
                   [
                     { id: "all", label: "All", count: pool.total },
@@ -687,7 +705,7 @@ export default function App() {
                     </button>
                   );
                 })}
-              </div>
+              </div>}
               <div className="register-actions">
                 {showSearch && (
                   <div className="relative">

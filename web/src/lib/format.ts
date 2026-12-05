@@ -78,7 +78,7 @@ export function syncFreshness(newestSeen: number, nowSec: number): "fresh" | "st
  * Extract local calendar parts (year, month 1-12, day, weekday, hour, minute)
  * in the server's exact configured timezone (IANA ZoneInfo or fixed offset).
  */
-function getZonedParts(epochSec: number, tz: TzConfig) {
+export function getZonedParts(epochSec: number, tz: TzConfig) {
   const ms = epochSec * 1000;
   if (tz.iana) {
     try {
