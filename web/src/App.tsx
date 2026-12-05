@@ -6,7 +6,6 @@ import {
   ArrowUp,
   ArrowUpDown,
   ChevronRight,
-  Plus,
   Copy,
   LayoutGrid,
   Lock,
@@ -831,7 +830,7 @@ export default function App() {
                             "No reset scheduled"
                           )}
                         </span>
-                        <Plus size={18} aria-hidden="true" />
+                        <ChevronRight size={18} aria-hidden="true" />
                       </button>
                       {acc.last_error && (
                         <p className="text-xs text-amber-700 dark:text-amber-400 break-words">
@@ -947,7 +946,7 @@ export default function App() {
                                 className="truncate text-left text-[13px] font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
                               >
                                 {hideDomain ? shortEmail(acc.email) : acc.email}{" "}
-                                <Plus size={15} className="inline" />
+                                <ChevronRight size={15} className="inline" />
                               </button>
                               {isBest && (
                                 <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-xs font-medium text-foreground">
