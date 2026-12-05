@@ -601,9 +601,8 @@ export default function App() {
       <main className="deck-main">
         <div className="title-band">
           <div>
-            <p className="instrument-caption">Account usage</p>
             <h1>
-              Antigravity <span>/ Quota deck</span>
+              Account quotas
             </h1>
           </div>
           {data && (

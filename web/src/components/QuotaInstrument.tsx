@@ -30,7 +30,7 @@ function Fasteners() {
 
 function LedBar({ bucket }: { bucket?: Bucket | null }) {
   const pct = bucket && !bucket.disabled ? bucket.pct : null;
-  const lit = pct === null || pct <= 0 ? 0 : Math.max(1, Math.round((pct * 32) / 100));
+  const fillPercent = Math.max(0, Math.min(100, pct ?? 0));
   const label = pct !== null ? `${pct}%` : bucket?.disabled ? "Locked" : "—";
   return (
     <div
@@ -38,16 +38,8 @@ function LedBar({ bucket }: { bucket?: Bucket | null }) {
       title={bucket?.disabled ? `Locked until weekly refill · reported ${bucket.pct}%` : label}
     >
       <svg viewBox="0 0 128 9" preserveAspectRatio="none" aria-hidden="true">
-        {Array.from({ length: 32 }, (_, i) => (
-          <rect
-            key={i}
-            x={i * 4}
-            width="3"
-            height="9"
-            rx=".5"
-            fill={i < lit ? ((pct ?? 0) < 20 ? "#f0b356" : "#4ee69a") : "var(--led-off)"}
-          />
-        ))}
+        <rect width="100%" height="100%" fill="var(--meter-track)" />
+        <rect width={fillPercent + "%"} height="100%" fill={(pct ?? 0) < 20 ? "var(--color-amber-700)" : "var(--trace)"} />
       </svg>
       <span className={pct === 0 ? "zero" : undefined}>{label}</span>
     </div>
