@@ -346,6 +346,27 @@ export default function App() {
 
   const accounts = data?.accounts ?? [];
   const pool = useMemo(() => computePoolStats(accounts), [accounts]);
+  const families = (["gemini", "claude"] as const).map(key => {
+    const choices = accounts.map(account => {
+      const weekly = findBucket(account, key, "weekly");
+      const short = findBucket(account, key, "5h");
+      const measured = weekly && short && !["pending", "error"].includes(account.status);
+      const usable = measured && account.status !== "exhausted" && !weekly.disabled && !short.disabled && weekly.pct > 0 && short.pct > 0;
+      const blocked = measured ? [weekly, short].filter(b => b.pct <= 0 && !(b === short && b.disabled && weekly.pct <= 0 && b.remaining > 0)) : [];
+      const reset = blocked.length && blocked.every(b => b.reset_ts && b.reset_ts > nowSec)
+        ? Math.max(...blocked.map(b => b.reset_ts!)) : null;
+      return { account, weekly, short, usable, reset,
+        score: usable ? Math.min(weekly.pct, short.pct) : 0 };
+    });
+    const usable = choices.filter(c => c.usable).sort((a, b) => b.score - a.score);
+    const firstReset = choices.filter(c => c.reset !== null).sort((a, b) => a.reset! - b.reset!)[0];
+    const choice = usable[0] ?? firstReset;
+    return { key, usable, choice };
+  }).sort((a, b) => Number(Boolean(b.usable.length)) - Number(Boolean(a.usable.length))
+    || (a.choice?.reset ?? Infinity) - (b.choice?.reset ?? Infinity));
+  const usableAccounts = new Set(families.flatMap(f => f.usable.map(c => c.account.email))).size;
+  const allWeeklyEmpty = accounts.length > 0 && accounts.every(a => a.status === "exhausted"
+    && (["gemini", "claude"] as const).every(key => findBucket(a, key, "weekly")?.pct === 0));
   const hideDomain = useMemo(() => allShareDomain(accounts), [accounts]);
 
   const showSearch = accounts.length >= 4;
@@ -602,7 +623,7 @@ export default function App() {
         <div className="title-band">
           <div>
             <h1>
-              Model availability
+              {usableAccounts ? `${usableAccounts} usable ${usableAccounts === 1 ? "account" : "accounts"}` : allWeeklyEmpty ? "Weekly quota exhausted on all accounts" : accounts.length ? "No confirmed usable account" : "Awaiting account data"}
             </h1>
           </div>
           {data && (
@@ -615,21 +636,7 @@ export default function App() {
           )}
         </div>
         {data && <section className="family-list" aria-label="Usable accounts by model family">
-          {(["gemini", "claude"] as const).map(key => {
-            const choices = accounts.map(account => {
-              const weekly = findBucket(account, key, "weekly");
-              const short = findBucket(account, key, "5h");
-              const measured = weekly && short && !["pending", "error"].includes(account.status);
-              const usable = measured && account.status !== "exhausted" && !weekly.disabled && !short.disabled && weekly.pct > 0 && short.pct > 0;
-              const blocked = measured ? [weekly, short].filter(b => b.pct <= 0 && !(b === short && b.disabled && weekly.pct <= 0 && b.remaining > 0)) : [];
-              const reset = blocked.length && blocked.every(b => b.reset_ts && b.reset_ts > nowSec)
-                ? Math.max(...blocked.map(b => b.reset_ts!)) : null;
-              return { account, weekly, short, usable, reset,
-                score: usable ? Math.min(weekly.pct, short.pct) : 0 };
-            });
-            const usable = choices.filter(c => c.usable).sort((a, b) => b.score - a.score);
-            const firstReset = choices.filter(c => c.reset !== null).sort((a, b) => a.reset! - b.reset!)[0];
-            const choice = usable[0] ?? firstReset;
+          {families.map(({ key, usable, choice }) => {
             return <div className="family-row" key={key}>
               <h2><ModelGlyph kind={key} className="h-5 w-5" />{key === "gemini" ? "Gemini" : "Claude·GPT"}</h2>
               <div><strong>{accounts.length ? usable.length + " of " + accounts.length + " usable" : "Awaiting accounts"}</strong>
