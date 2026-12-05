@@ -12,7 +12,8 @@ import {
   fmtAgo,
   fmtDelta,
   formatCopySummary,
-  formatResetClock,
+  formatTimestamp,
+  tzShortLabel,
   historyStats,
   pacingTargetPct,
   shortEmail,
@@ -55,9 +56,9 @@ export function AccountDetailDialog({
       >
         {account && (
           <>
-            <div className="flex items-start justify-between gap-2 pr-7">
+            <div className="flex items-start justify-between gap-2 pr-11">
               <div className="min-w-0">
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <AgyLogo className="h-4 w-4 shrink-0 text-foreground" />
                   <DialogTitle className="min-w-0 truncate text-[15px] font-semibold tracking-tight leading-6">
                     {shortEmail(account.email)}
@@ -132,20 +133,23 @@ export function AccountDetailDialog({
                                     </span>
                                   )}
                                 </div>
-                                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground tnum">
+                                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tnum">
                                   {b.disabled ? (
                                     <>
                                       <Lock className="h-2.5 w-2.5" aria-hidden="true" />
                                       After weekly reset
                                     </>
                                   ) : b.reset_ts ? (
-                                    `${formatResetClock(b.reset_ts, nowSec, tz)} · ${fmtDelta(b.reset_ts - nowSec)}`
+                                    `${fmtDelta(b.reset_ts - nowSec)}`
                                   ) : (
                                     "Idle"
                                   )}
                                 </span>
                               </div>
 
+                              {b.reset_ts && <p className="reset-timestamp">
+                                Reset <time dateTime={new Date(b.reset_ts * 1000).toISOString()}>
+                                  {formatTimestamp(b.reset_ts, tz, true)} {tzShortLabel(tz)}</time></p>}
                               {b.disabled ? (
                                 <DisabledTrack size={isWeekly ? "primary" : "secondary"} />
                               ) : (
@@ -159,7 +163,7 @@ export function AccountDetailDialog({
                               )}
 
                               {!b.disabled && (forecast || b.rate) && (
-                                <div className="flex items-baseline justify-between gap-2 text-[11px] tnum">
+                                <div className="flex items-baseline justify-between gap-2 text-xs tnum">
                                   <span
                                     className={
                                       urgent
@@ -186,7 +190,7 @@ export function AccountDetailDialog({
                               {!b.disabled && stats.count >= 2 && (
                                 stats.hasTrend ? (
                                   <div className="border-t border-border/60 pt-1.5">
-                                    <div className="mb-1 flex items-center justify-between text-[11px] text-muted-foreground tnum">
+                                    <div className="mb-1 flex items-center justify-between text-xs text-muted-foreground tnum">
                                       <span>
                                         Range{" "}
                                         <span className="font-mono">
@@ -202,7 +206,7 @@ export function AccountDetailDialog({
                                     <Sparkline points={b.history} pct={b.pct} width={440} height={22} fluid />
                                   </div>
                                 ) : (
-                                  <div className="flex items-center justify-between text-[11px] text-muted-foreground tnum">
+                                  <div className="flex items-center justify-between text-xs text-muted-foreground tnum">
                                     <span>Steady at {b.pct}%</span>
                                     <span className="font-mono">
                                       {stats.spanLabel ? `${stats.spanLabel} · ` : ""}

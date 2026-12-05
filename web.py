@@ -611,46 +611,28 @@ def trigger_refresh(runner=None):
 
 
 HTML_PAGE = r"""<!doctype html>
-<html lang="en" data-theme="auto">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Antigravity Quota</title>
 <style>
 :root {
-  --bg: #0b0e14;
-  --surface: #121722;
-  --surface2: #182030;
-  --border: #243044;
-  --text: #e6edf7;
-  --muted: #8b9bb4;
-  --green: #34d399;
-  --amber: #fbbf24;
-  --red: #f87171;
-  --blue: #60a5fa;
-  --accent: #818cf8;
-  --shadow: 0 8px 28px rgba(0, 0, 0, .35);
+  color-scheme: dark;
+  --bg: #0d0f0d; --surface: #171a17; --surface2: #252b24; --border: #495145;
+  --text: #edeee7; --muted: #b4bcaf; --green: #4ee69a; --amber: #f0b356; --red: #ef6b5b;
+  --accent: #b4c3ad; --shadow: inset 0 1px #ffffff18, 0 3px 9px #0003;
 }
-@media (prefers-color-scheme: light) {
-  :root[data-theme="auto"] {
-    --bg: #f5f7fb;
-    --surface: #ffffff;
-    --surface2: #f0f4fa;
-    --border: #dbe3ef;
-    --text: #0f172a;
-    --muted: #64748b;
-    --green: #059669;
-    --amber: #d97706;
-    --red: #dc2626;
-    --blue: #2563eb;
-    --accent: #4f46e5;
-    --shadow: 0 4px 16px rgba(15, 23, 42, .06);
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #e8e5dc; --surface: #f3f0e7; --surface2: #e1e2d6; --border: #969e8d;
+  --text: #232921; --muted: #4f594c; --green: #14583b; --amber: #794b10; --red: #922f22;
+  --accent: #28664b;
 }
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+  font-family: "Space Grotesk", system-ui, sans-serif;
   background: var(--bg);
   color: var(--text);
   line-height: 1.45;
@@ -664,7 +646,7 @@ header {
 .brand { display: flex; align-items: center; gap: 10px; }
 .logo {
   width: 34px; height: 34px; border-radius: 9px;
-  background: linear-gradient(135deg, var(--accent), var(--blue));
+  background: #343c32;
   display: grid; place-items: center; font-weight: 800; font-size: 14px; color: #fff;
 }
 h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
@@ -676,7 +658,7 @@ h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
   font-variant-numeric: tabular-nums;
 }
 button {
-  cursor: pointer; border: 1px solid var(--border); background: var(--surface);
+  min-height: 44px; min-width: 44px; cursor: pointer; border: 1px solid var(--border); background: var(--surface);
   color: var(--text); font-size: 13px; font-weight: 600; padding: 7px 14px;
   border-radius: 9px; transition: background .15s, border-color .15s, opacity .15s;
 }
@@ -688,18 +670,22 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 }
 .stat {
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: 13px; padding: 14px 16px; box-shadow: var(--shadow);
+  border-radius: 6px; padding: 14px 16px; box-shadow: var(--shadow);
 }
+.summary { padding: 7px; gap: 6px; background: var(--surface2); border: 1px solid var(--border); border-radius: 9px; }
+.stat:nth-child(2) { background: repeating-linear-gradient(0deg, #c8ccc4 0 2px, #cdd0c9 2px 3px); color: #20261e; }
+.stat:nth-child(2) .stat-label { color: #364030; }
+.stat-val, .b-pct, .b-reset, .tl-right { font-family: "JetBrains Mono", ui-monospace, monospace; }
 .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .stat-val { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .stat-sub { font-size: 12px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
 .grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr));
   gap: 16px; margin-bottom: 24px;
 }
 .card {
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: 16px; padding: 18px; box-shadow: var(--shadow);
+  border-radius: 7px; padding: 18px; box-shadow: var(--shadow);
   display: flex; flex-direction: column; gap: 14px;
 }
 .card-head {
@@ -707,9 +693,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   border-bottom: 1px solid var(--border); padding-bottom: 12px;
 }
 .email { font-weight: 700; font-size: 15px; word-break: break-all; }
-.seen { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.seen { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .badge {
-  font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+  font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
   white-space: nowrap; flex-shrink: 0;
 }
 .b-ok { background: rgba(52,211,153,.14); color: var(--green); }
@@ -733,12 +719,13 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .b-label { font-weight: 600; }
 .b-pct { font-weight: 700; font-variant-numeric: tabular-nums; }
 .rate-pill {
-  font-size: 11px; padding: 1px 6px; border-radius: 6px;
+  font-size: 12px; padding: 1px 6px; border-radius: 6px;
   background: rgba(248,113,113,.14); color: var(--red);
   font-variant-numeric: tabular-nums;
 }
 .b-reset { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
 .bar-track {
+  mask-image: repeating-linear-gradient(to right, #000 0 2.5%, transparent 2.5% 3.125%);
   height: 7px; border-radius: 999px; background: rgba(148,163,184,.16); overflow: hidden;
 }
 .bar-fill { height: 100%; border-radius: 999px; transition: width .35s ease; }
@@ -796,6 +783,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
     <div class="controls">
       <span class="meta-pill" id="updatedPill">—</span>
       <button id="refreshBtn" type="button">Refresh</button>
+      <button id="themeBtn" type="button">Theme</button>
     </div>
   </header>
 
@@ -810,7 +798,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 <script>
 const I18N = {
   en: {
-    title: "AGY Quota Dashboard",
+    title: "Antigravity / Quota deck",
+    theme: "Theme",
     refresh: "Refresh Now",
     refreshing: "Polling...",
     updated: "Updated",
@@ -836,6 +825,7 @@ const I18N = {
   },
   ko: {
     title: "AGY 사용량 대시보드",
+    theme: "테마",
     refresh: "지금 조회",
     refreshing: "조회 중...",
     updated: "갱신",
@@ -861,6 +851,16 @@ const I18N = {
   },
 };
 
+const themeButton = document.getElementById("themeBtn");
+let storedTheme;
+try { storedTheme = localStorage.getItem("agy-theme"); } catch {}
+document.documentElement.dataset.theme = storedTheme === "light" ||
+  (storedTheme === "system" && matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+themeButton.onclick = () => {
+  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem("agy-theme", theme); } catch {}
+};
 let lastData = null;
 let T = I18N.en;
 
@@ -945,6 +945,7 @@ function render(data) {
   T = I18N[data.lang] || I18N.en;
   document.documentElement.lang = data.lang || "en";
   document.getElementById("title").textContent = T.title;
+  themeButton.textContent = T.theme;
   document.getElementById("tlTitle").textContent = T.upcoming;
   document.getElementById("tzInfo").textContent = `TZ: ${data.tz}`;
 

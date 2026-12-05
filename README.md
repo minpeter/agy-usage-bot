@@ -20,7 +20,7 @@ Runs standalone via `systemd` timers on any Linux VPS, VM, Raspberry Pi, or Prox
   - Burn rate (`-14%/h`, `-12%/d`) computed from a 24h rolling history when actively consuming.
   - **1-hour pre-reset reminders** via an independent 5-minute timer.
   - Smart anti-spam: suppresses meaningless `5h` buckets when weekly quota is exhausted (`<1%`), ignores epoch `1970-01-01` dummy reset times, hysteresis prevents jitter re-alerts, and single transient fetch errors don't spam the channel.
-- **Built-in Web Dashboard (`web.py` + `web/`)**: Open-canvas React + Geist LAN dashboard (served statically by stdlib `web.py`, with inline HTML fallback) featuring:
+- **Built-in Web Dashboard (`web.py` + `web/`)**: Hardware-instrument React dashboard with a usable-quota dial, segmented channel meters, and offline Space Grotesk and JetBrains Mono fonts (served statically by stdlib `web.py`, with inline HTML fallback) featuring:
   - a one-sentence “use this account now” verdict, plus **runway in hours** (`21% ≈8h 04m left`) so quota is not an abstract percentage;
   - **one timeline instead of two**: every account gets a row carrying its weekly burn-down, its refills and the exact clock times on a single 7-day axis. Model marks sit on the curve they caused, so a refill that does not change the account's usable quota looks like one. The line is the healthiest weekly bucket (shared 0-100 scale, so rows compare), the reset times are the only precise text, and the row header states the near-term verdict (`runs dry Sat 02:02` / `empty until Mon 08:50`);
   - Weekly-first quota bars with target pace markers & depletion forecasts, continuous-grid real-midnight Reset Schedule with official Gemini/Claude model marks, weekend columns and a compact mobile rail;
@@ -155,7 +155,7 @@ See [`.env.example`](.env.example) for all options:
 
 ## Web Dashboard Development
 
-`web.py` serves pre-built static assets from `web-dist/` (or `web/dist/`) and falls back to an inline HTML dashboard when no bundle is present. To build the React + Vite + Geist UI before running `./install.sh` or `./deploy.sh ct`:
+`web.py` serves pre-built static assets from `web-dist/` (or `web/dist/`) and falls back to an inline HTML dashboard when no bundle is present. To build the React + Vite UI before running `./install.sh` or `./deploy.sh ct`:
 
 ```bash
 cd web

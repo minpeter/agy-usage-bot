@@ -140,6 +140,22 @@ function zonedMidnightEpoch(year: number, month: number, day: number, tz: TzConf
   return ts;
 }
 
+export function formatTimestamp(ts: number, tz: TzConfig, seconds = false): string {
+  const options: Intl.DateTimeFormatOptions = {
+    year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit",
+    second: seconds ? "2-digit" : undefined, hourCycle: "h23",
+  };
+  if (tz.iana) {
+    try {
+      return new Intl.DateTimeFormat("en-GB", { ...options, timeZone: tz.iana }).format(ts * 1000);
+    } catch {
+      // Older browsers may lack this IANA zone. Use the server's offset.
+    }
+  }
+  return new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" })
+    .format((ts + (tz.offsetMin ?? 0) * 60) * 1000);
+}
+
 /**
  * Format a reset timestamp in the server's configured TZ:
  * "Today 22:03" or "Tue 12:34" (unambiguous, DST-safe, matches Reset Calendar).
@@ -415,7 +431,7 @@ export function computePoolStats(accounts: AccountUsage[]) {
 }
 
 export function barTone(pct: number): string {
-  if (pct >= 20) return "bg-zinc-900 dark:bg-zinc-200";
+  if (pct >= 20) return "bg-[var(--trace)]";
   if (pct > 0) return "bg-amber-600 dark:bg-amber-500";
   // Empty is a normal resting state, not an alarm — red is reserved for fetch/auth errors.
   return "bg-zinc-400 dark:bg-zinc-600";

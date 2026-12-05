@@ -5,7 +5,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  ChevronRight,
+  Plus,
   Copy,
   LayoutGrid,
   Lock,
@@ -21,8 +21,9 @@ import { toast, Toaster } from "sonner";
 import { AccountDetailDialog } from "@/components/AccountDetailDialog";
 import { AgyLogo } from "@/components/AgyLogo";
 import { DisabledTrack, QuotaBar, StatusDot } from "@/components/QuotaPrimitives";
+import { QuotaInstrument } from "@/components/QuotaInstrument";
 import { Timeline } from "@/components/Timeline";
-import { ModelGlyph, modelKind } from "@/components/ModelGlyph";
+import { ModelGlyph } from "@/components/ModelGlyph";
 import { copyText } from "@/lib/clipboard";
 import { paintFavicon } from "@/lib/favicon";
 import {
@@ -41,7 +42,7 @@ import {
   pacingTargetPct,
   runwaySecs,
   shortEmail,
-  splitEmail,
+  formatTimestamp,
   syncFreshness,
   textTone,
   usageVerdict,
@@ -65,8 +66,12 @@ async function fetchUsage(): Promise<UsagePayload> {
 
 function useTheme() {
   const [pref, setPref] = useState<ThemePref>(() => {
-    const saved = localStorage.getItem("agy-theme");
-    return saved === "dark" || saved === "light" || saved === "system" ? saved : "system";
+    try {
+      const saved = localStorage.getItem("agy-theme");
+      return saved === "light" || saved === "system" ? saved : "dark";
+    } catch {
+      return "dark";
+    }
   });
   const [sysDark, setSysDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
 
@@ -81,7 +86,8 @@ function useTheme() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
-    localStorage.setItem("agy-theme", pref);
+    try { localStorage.setItem("agy-theme", pref); } catch { /* Private storage may be unavailable. */ }
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", isDark ? "#0d0f0d" : "#e8e5dc");
   }, [isDark, pref]);
 
   const cycle = () => setPref((p) => (p === "dark" ? "light" : p === "light" ? "system" : "dark"));
@@ -117,7 +123,7 @@ function BucketRow({
               <Lock className="h-2 w-2" aria-hidden="true" />
               —
             </span>
-            <span className="text-[11px] text-muted-foreground tnum">
+            <span className="text-xs text-muted-foreground tnum">
               {bucket.reset_ts ? fmtDelta(bucket.reset_ts - nowSec) : ""}
             </span>
           </div>
@@ -136,7 +142,7 @@ function BucketRow({
           <span className={cn("text-[13px] font-semibold tracking-tight tnum", textTone(bucket.pct))}>
             {bucket.pct}%
           </span>
-          <span className="text-[11px] text-muted-foreground tnum">
+          <span className="text-xs text-muted-foreground tnum">
             {bucket.reset_ts ? fmtDelta(bucket.reset_ts - nowSec) : "Idle"}
           </span>
         </div>
@@ -164,13 +170,13 @@ function BucketRow({
           >
             {label}
           </span>
-          <span className="whitespace-nowrap text-[11px] text-muted-foreground tnum">
+          <span className="whitespace-nowrap text-xs text-muted-foreground tnum">
             {bucket.reset_ts ? fmtDelta(bucket.reset_ts - nowSec) : null}
           </span>
         </div>
         <DisabledTrack size={isWeekly ? "primary" : "secondary"} />
         <div
-          className="flex h-4 items-center gap-1 text-[11px] text-muted-foreground"
+          className="flex h-4 items-center gap-1 text-xs text-muted-foreground"
           title="This window unlocks on its own once the weekly quota resets"
         >
           <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
@@ -208,14 +214,14 @@ function BucketRow({
           </span>
           {runway !== null && (
             <span
-              className="text-[11px] text-muted-foreground tnum"
+              className="text-xs text-muted-foreground tnum"
               title="At the current burn rate, capped by the next reset"
             >
               ≈{fmtDeltaCompact(runway)}
             </span>
           )}
         </div>
-        <span className="whitespace-nowrap text-[11px] text-muted-foreground tnum">
+        <span className="whitespace-nowrap text-xs text-muted-foreground tnum">
           {bucket.reset_ts ? fmtDelta(bucket.reset_ts - nowSec) : "Idle"}
         </span>
       </div>
@@ -227,7 +233,7 @@ function BucketRow({
       />
       {/* Fixed-height meta row: buckets with no forecast still reserve the space, which is
           what keeps the sibling column's rows on the same baseline. */}
-      <div className="flex h-4 items-baseline justify-between gap-2 text-[11px] tnum">
+      <div className="flex h-4 items-baseline justify-between gap-2 text-xs tnum">
         {forecast && (
           <span
             className={cn(
@@ -302,7 +308,10 @@ export default function App() {
   }, [cooldownLeft, data?.upcoming_resets, nowSec]);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), needsFastTick ? 1000 : 15_000);
+    const id = window.setInterval(
+      () => setNowSec(Math.floor(Date.now() / 1000)),
+      needsFastTick ? 1000 : 15_000
+    );
     return () => window.clearInterval(id);
   }, [needsFastTick]);
 
@@ -339,9 +348,7 @@ export default function App() {
   const accounts = data?.accounts ?? [];
   const pool = useMemo(() => computePoolStats(accounts), [accounts]);
   const hideDomain = useMemo(() => allShareDomain(accounts), [accounts]);
-  // Filter tabs appear as soon as there is more than one account to choose between;
-  // the search box only earns its space once the list gets long.
-  const showTabs = accounts.length >= 2;
+
   const showSearch = accounts.length >= 4;
   const effectiveView: "cards" | "table" =
     params.view === "auto" ? (accounts.length >= 5 ? "table" : "cards") : params.view;
@@ -363,17 +370,13 @@ export default function App() {
       paintFavicon(0, "empty");
       return;
     }
-    const activeBuckets = best.groups
-      .flatMap((g) => g.buckets)
-      .filter((b) => !b.disabled && b.pct > 0);
+    const activeBuckets = best.groups.flatMap((g) => g.buckets).filter((b) => !b.disabled && b.pct > 0);
     const active5h = activeBuckets.filter((b) => b.window === "5h").sort((a, b) => b.pct - a.pct);
     const activeWk = activeBuckets.filter((b) => b.window === "weekly").sort((a, b) => b.pct - a.pct);
     const primary = active5h[0] ?? activeWk[0] ?? null;
     const pct = primary?.pct ?? 0;
     const soonest = primary?.reset_ts ?? null;
-    document.title = soonest
-      ? `${pct}% · ${fmtDeltaCompact(soonest - nowSec)} — AGY`
-      : `${pct}% — AGY`;
+    document.title = soonest ? `${pct}% · ${fmtDeltaCompact(soonest - nowSec)} — AGY` : `${pct}% — AGY`;
     paintFavicon(pct, pct >= 20 ? "ok" : pct > 0 ? "warn" : "empty");
   }, [data, pool.bestAccount, nowSec]);
 
@@ -414,10 +417,12 @@ export default function App() {
     const mult = params.dir === "asc" ? -1 : 1;
     list.sort((a, b) => {
       if (params.sort === "email") return a.email.localeCompare(b.email) * (params.dir === "asc" ? 1 : -1);
-      if (params.sort === "g5") return (bucketSortScore(b, "gemini", "5h") - bucketSortScore(a, "gemini", "5h")) * mult;
+      if (params.sort === "g5")
+        return (bucketSortScore(b, "gemini", "5h") - bucketSortScore(a, "gemini", "5h")) * mult;
       if (params.sort === "gw")
         return (bucketSortScore(b, "gemini", "weekly") - bucketSortScore(a, "gemini", "weekly")) * mult;
-      if (params.sort === "c5") return (bucketSortScore(b, "claude", "5h") - bucketSortScore(a, "claude", "5h")) * mult;
+      if (params.sort === "c5")
+        return (bucketSortScore(b, "claude", "5h") - bucketSortScore(a, "claude", "5h")) * mult;
       if (params.sort === "cw")
         return (bucketSortScore(b, "claude", "weekly") - bucketSortScore(a, "claude", "weekly")) * mult;
       const scoreDiff = accountScore(b) - accountScore(a);
@@ -433,9 +438,13 @@ export default function App() {
   const newestSeen = Math.max(0, ...accounts.map((a) => a.last_seen || 0));
   const freshness = syncFreshness(newestSeen, nowSec);
   const selectedAccount = useMemo(
-    () => (selectedEmail ? accounts.find((a) => a.email === selectedEmail) ?? null : null),
+    () => (selectedEmail ? (accounts.find((a) => a.email === selectedEmail) ?? null) : null),
     [accounts, selectedEmail]
   );
+
+  const accountRecovery = (email: string) =>
+    data?.upcoming_resets.find((r) => r.email === email && r.window === "weekly") ??
+    data?.upcoming_resets.find((r) => r.email === email);
 
   // Next recovery event: prioritize 0% weekly recovery; fall back to soonest weekly reset
   const nextRecovery = useMemo(() => {
@@ -444,15 +453,8 @@ export default function App() {
     return depletedWeekly ?? resets.find((r) => r.window === "weekly") ?? resets[0] ?? null;
   }, [data?.upcoming_resets]);
 
-  // Split cards into active/pending cards vs compact 1-line collapsed exhausted accounts
-  const activeAccounts = useMemo(() => filtered.filter((a) => a.status !== "exhausted"), [filtered]);
-  const exhaustedAccounts = useMemo(() => filtered.filter((a) => a.status === "exhausted"), [filtered]);
-
   // Hero verdict: does the recommended account hold until its next reset?
-  const verdict = useMemo(
-    () => usageVerdict(pool.bestAccount, nowSec, tz),
-    [pool.bestAccount, nowSec, tz]
-  );
+  const verdict = useMemo(() => usageVerdict(pool.bestAccount, nowSec, tz), [pool.bestAccount, nowSec, tz]);
 
   const handleCopyEmail = async (e: React.MouseEvent, email: string) => {
     e.stopPropagation();
@@ -505,17 +507,7 @@ export default function App() {
 
   // Format exact timestamps in the *server's* zone, since that is the zone the
   // dashboard labels everything with (a browser in another zone would mislead).
-  const fmtExact = (ts: number) => {
-    try {
-      return new Intl.DateTimeFormat(undefined, {
-        dateStyle: "medium",
-        timeStyle: "short",
-        timeZone: data?.tz_iana ?? undefined,
-      }).format(new Date(ts * 1000));
-    } catch {
-      return new Date(ts * 1000).toLocaleString();
-    }
-  };
+  const fmtExact = (ts: number) => formatTimestamp(ts, tz);
 
   const statusTooltip = [
     newestSeen ? `Last poll ${fmtExact(newestSeen)} (${data?.tz ?? "UTC"})` : "Not polled yet",
@@ -526,13 +518,14 @@ export default function App() {
     .join("\n");
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <div className="mx-auto max-w-[940px] px-5 py-4 sm:px-8 space-y-5">
-        {/* Whisper-Quiet Single-Line Header — zero bordered button boxes */}
-        <header className="dashboard-header flex flex-wrap items-center justify-between gap-4 border-b border-border pb-3.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <AgyLogo className="h-[18px] w-[18px] shrink-0 text-foreground" />
-            <h1 className="text-sm font-semibold tracking-tight text-foreground">Antigravity</h1>
+    <div className="console">
+      <header className="topbar">
+        <div className="top-inner">
+          <div className="brand-lockup">
+            <div className="brand">
+              <AgyLogo className="brand-mark" />
+              Antigravity
+            </div>
             {data && (
               <p
                 title={statusTooltip}
@@ -564,15 +557,19 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="header-tools">
             <button
               type="button"
               disabled={refreshMutation.isPending || data?.refreshing || cooldownLeft > 0}
               onClick={() => refreshMutation.mutate()}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+              className="hardware-key"
+              title="Refresh accounts (R)"
             >
               <RefreshCw
-                className={cn("h-3.5 w-3.5", (refreshMutation.isPending || data?.refreshing) && "animate-spin")}
+                className={cn(
+                  "h-3.5 w-3.5",
+                  (refreshMutation.isPending || data?.refreshing) && "animate-spin"
+                )}
               />
               <span className="tnum">
                 {refreshMutation.isPending || data?.refreshing
@@ -582,13 +579,13 @@ export default function App() {
                     : "Refresh"}
               </span>
             </button>
-            <span className="mx-1 h-3.5 w-px bg-border" aria-hidden="true" />
+
             <button
               type="button"
               aria-label={`Theme: ${themePref} (click to switch)`}
               title={`Theme: ${themePref}`}
               onClick={cycleTheme}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+              className="hardware-key"
             >
               {themePref === "system" ? (
                 <Monitor className="h-3.5 w-3.5" />
@@ -597,104 +594,48 @@ export default function App() {
               ) : (
                 <Moon className="h-3.5 w-3.5" />
               )}
+              <span>Theme</span>
             </button>
           </div>
-        </header>
-
-        {/* Open-Canvas Focal Overview — one sentence verdict, then readable pool counts */}
+        </div>
+      </header>
+      <main className="deck-main">
+        <div className="title-band">
+          <div>
+            <p className="instrument-caption">Quota instrument</p>
+            <h1>
+              Antigravity <span>/ Quota deck</span>
+            </h1>
+          </div>
+          {data && (
+            <p className="updated">
+              Updated{" "}
+              <time dateTime={new Date((newestSeen || data.generated_at) * 1000).toISOString()}>
+                {formatTimestamp(newestSeen || data.generated_at, { iana: "Asia/Seoul" })} KST
+              </time>
+            </p>
+          )}
+        </div>
         {data && (
-          <section className="flex flex-col justify-between gap-5 border-b border-border pb-5 md:flex-row md:items-end">
-            <div className="min-w-0">
-              <div className="text-xs text-muted-foreground">
-                {pool.bestAccount ? "Use now" : "Nothing left"}
-              </div>
-              {pool.bestAccount ? (
-                <div className="mt-1.5 flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedEmail(pool.bestAccount!.email)}
-                    className="truncate text-[28px] font-semibold tracking-[-0.03em] leading-none text-foreground hover:opacity-80 transition-opacity focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
-                  >
-                    {shortEmail(pool.bestAccount.email)}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => handleCopyEmail(e, pool.bestAccount!.email)}
-                    className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
-                    aria-label={`Copy ${pool.bestAccount.email}`}
-                    title="Copy email"
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <div className="mt-1.5 text-[28px] font-semibold tracking-[-0.03em] leading-none text-muted-foreground">
-                  All exhausted
-                </div>
-              )}
-              {/* Counts live in the filter tabs below, so the hero only states the verdict. */}
-              <p className="mt-2 text-xs tnum">
-                <span
-                  className={cn(
-                    "font-medium",
-                    verdict.urgent ? "text-amber-700 dark:text-amber-400" : "text-foreground"
-                  )}
-                >
-                  {verdict.text}
-                </span>
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-end gap-x-8 gap-y-4 sm:gap-x-10">
-              <div>
-                <div className="text-xs text-muted-foreground">Gemini</div>
-                <div className="mt-1 flex items-baseline gap-1 tnum">
-                  <span className="text-xl font-semibold tracking-[-0.02em] text-foreground">
-                    {pool.gemini.usable}
-                  </span>
-                  <span className="text-xs text-muted-foreground">/ {pool.gemini.totalQuotas} usable</span>
-                </div>
-              </div>
-
-              <div>
-                <div className="text-xs text-muted-foreground">Claude·GPT</div>
-                <div className="mt-1 flex items-baseline gap-1 tnum">
-                  <span className="text-xl font-semibold tracking-[-0.02em] text-foreground">
-                    {pool.claude.usable}
-                  </span>
-                  <span className="text-xs text-muted-foreground">/ {pool.claude.totalQuotas} usable</span>
-                </div>
-              </div>
-
-              <div>
-                <div className="text-xs text-muted-foreground">Next recovery</div>
-                {nextRecovery ? (
-                  <div className="mt-1 flex items-baseline gap-2 tnum">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedEmail(nextRecovery.email)}
-                      className="text-xl font-semibold tracking-[-0.02em] text-foreground hover:opacity-80 transition-opacity focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
-                    >
-                      {formatResetClock(nextRecovery.reset_ts, nowSec, tz)}
-                    </button>
-                    <span className="text-xs text-muted-foreground">
-                      {fmtDelta(nextRecovery.reset_ts - nowSec)}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="mt-1 text-sm text-muted-foreground">—</div>
-                )}
-              </div>
-            </div>
-          </section>
+          <QuotaInstrument
+            accounts={accounts}
+            usable={pool.active}
+            best={pool.bestAccount}
+            exhausted={pool.exhausted}
+            verdict={verdict.text}
+            resets={data.upcoming_resets}
+            next={nextRecovery}
+            now={nowSec}
+            tz={tz}
+            onSelect={setSelectedEmail}
+            onCopy={handleCopyEmail}
+          />
         )}
-
-        {/* Accounts Section — unified open-canvas hairline list (zero stacked rounded card boxes) */}
-        <section className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            {showTabs ? (
-              <div className="flex items-center gap-4 text-xs">
-                <h2 className="sr-only">Accounts</h2>
+        <div className={cn("lower-deck", effectiveView === "table" && "table-mode")}>
+          <section className="register">
+            <h2>Account register</h2>
+            <div className="register-tools">
+              <div className="filter-bank" role="group" aria-label="Filter account status">
                 {(
                   [
                     { id: "all", label: "All", count: pool.total },
@@ -709,356 +650,335 @@ export default function App() {
                       type="button"
                       aria-pressed={active}
                       onClick={() => setParams({ status: tab.id })}
-                      className={cn(
-                        "inline-flex items-baseline gap-1.5 border-b-2 pb-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer",
-                        active
-                          ? "border-foreground font-medium text-foreground"
-                          : "border-transparent text-muted-foreground hover:text-foreground"
-                      )}
+                      className="filter-key"
                     >
                       <span>{tab.label}</span>
-                      <span className="text-[11px] text-muted-foreground tnum">{tab.count}</span>
+                      <span className="text-xs text-muted-foreground tnum">{tab.count}</span>
                     </button>
                   );
                 })}
               </div>
-            ) : (
-              <h2 className="text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
-                Accounts
-              </h2>
-            )}
-
-            <div className="flex items-center gap-2">
-              {showSearch && (
-                <div className="relative">
-                  <Search
-                    className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <input
-                    ref={searchRef}
-                    aria-label="Filter accounts by email"
-                    value={params.q}
-                    onChange={(e) => setParams({ q: e.target.value || null })}
-                    placeholder="Filter..."
-                    className="h-7 w-36 rounded-md bg-muted pl-7 pr-6 text-xs text-foreground placeholder:text-muted-foreground transition-all focus:w-48 focus:outline-none focus:ring-1 focus:ring-ring"
-                  />
-                  {params.q && (
-                    <button
-                      type="button"
-                      onClick={() => setParams({ q: null })}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
-                      aria-label="Clear filter"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Borderless view switcher */}
-              <div className="inline-flex items-center gap-0.5">
-                <button
-                  type="button"
-                  aria-label="Detail view"
-                  aria-pressed={effectiveView === "cards"}
-                  onClick={() => setParams({ view: "cards" })}
-                  className={cn(
-                    "inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer",
-                    effectiveView === "cards"
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                  )}
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Table view"
-                  aria-pressed={effectiveView === "table"}
-                  onClick={() => setParams({ view: "table" })}
-                  className={cn(
-                    "inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer",
-                    effectiveView === "table"
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                  )}
-                >
-                  <Table2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {isLoading ? (
-            <div className="border-y border-border py-10 text-center text-xs text-muted-foreground">
-              Loading quota snapshot...
-            </div>
-          ) : !data && isError ? (
-            <div className="border-y border-red-500/30 py-5 text-xs text-red-700 dark:text-red-400">
-              Unable to reach `/api/usage`. Check that `agy-usage-web.service` is running.
-            </div>
-          ) : filtered.length === 0 ? (
-            <div className="border-y border-border py-10 text-center text-xs text-muted-foreground">
-              No accounts match current filters.
-            </div>
-          ) : effectiveView === "cards" ? (
-            <div className="divide-y divide-border border-y border-border">
-              {/* Active accounts — open canvas rows with generous breathing room */}
-              {activeAccounts.map((acc) => {
-                const [user, domain] = splitEmail(acc.email);
-                const isBest = acc.email === pool.bestEmail && activeAccounts.length > 1;
-                return (
-                  <article
-                    key={acc.email}
-                    className="group relative -mx-2 rounded-lg px-2 py-4 transition-colors hover:bg-accent/35"
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedEmail(acc.email)}
-                          className="truncate text-left text-[15px] font-semibold tracking-tight text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring after:absolute after:inset-0 cursor-pointer"
-                        >
-                          {user}
-                        </button>
-                        {!hideDomain && domain && (
-                          <span className="truncate text-xs text-muted-foreground">{domain}</span>
-                        )}
-                        <StatusDot status={acc.status} />
-                        {isBest && (
-                          <span className="relative z-10 rounded-full bg-accent px-2 py-0.5 text-[10px] font-medium text-foreground">
-                            Recommended
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="relative z-10 flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => handleCopyEmail(e, acc.email)}
-                          className="rounded-md p-1 text-muted-foreground/65 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
-                          aria-label={`Copy ${acc.email}`}
-                          title="Copy email"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                        </button>
-                        <ChevronRight
-                          className="h-3.5 w-3.5 text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      </div>
-                    </div>
-
-                    {acc.last_error && (
-                      <p className="mt-2 truncate text-xs text-amber-700 dark:text-amber-400" title={acc.last_error}>
-                        Last error{acc.last_error_at ? ` (${fmtAgo(acc.last_error_at, nowSec)})` : ""}: {acc.last_error}
-                      </p>
-                    )}
-
-                    {acc.groups.length === 0 ? (
-                      <div className="mt-4 text-xs text-muted-foreground">Awaiting first poll…</div>
-                    ) : (
-                      <div className="mt-4 grid grid-cols-1 gap-6 sm:grid-cols-2 sm:gap-12">
-                        {acc.groups.map((g) => {
-                          const ordered = [...g.buckets].sort((a, b) =>
-                            a.window === "weekly" ? -1 : b.window === "weekly" ? 1 : 0
-                          );
-                          return (
-                            <div key={g.name} className="space-y-2.5">
-                              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                                <ModelGlyph kind={modelKind(g.name)} className="h-3.5 w-3.5" />
-                                {g.name}
-                              </div>
-                              <div className="space-y-3.5">
-                                {ordered.map((b) => (
-                                  <BucketRow key={b.id} bucket={b} nowSec={nowSec} tz={tz} />
-                                ))}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-
-              {/* Exhausted accounts — quiet 1-line row directly under the same hairline */}
-              {exhaustedAccounts.map((acc) => {
-                const recoveryList = acc.groups
-                  .flatMap((g) =>
-                    g.buckets
-                      .filter((b) => b.window === "weekly" && b.reset_ts)
-                      .map((b) => ({ group: g.name, ts: b.reset_ts! }))
-                  )
-                  .sort((a, b) => a.ts - b.ts);
-                const soonest = recoveryList[0];
-
-                return (
-                  <div
-                    key={acc.email}
-                    className="group relative -mx-2 flex flex-wrap items-center justify-between gap-2 rounded-lg px-2 py-3.5 transition-colors hover:bg-accent/35"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
+              <div className="register-actions">
+                {showSearch && (
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <input
+                      ref={searchRef}
+                      aria-label="Filter accounts by email"
+                      value={params.q}
+                      onChange={(e) => setParams({ q: e.target.value || null })}
+                      placeholder="Filter..."
+                      className="h-11 w-40 rounded-md bg-muted pl-7 pr-11 text-xs text-foreground placeholder:text-muted-foreground transition-all focus:w-48 focus:outline-none focus:ring-1 focus:ring-ring"
+                    />
+                    {params.q && (
                       <button
                         type="button"
-                        onClick={() => setSelectedEmail(acc.email)}
-                        className="truncate text-[15px] font-medium tracking-tight text-muted-foreground transition-colors group-hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring after:absolute after:inset-0 cursor-pointer"
+                        onClick={() => setParams({ q: null })}
+                        className="absolute right-0 top-1/2 grid place-items-center -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                        aria-label="Clear filter"
                       >
-                        {hideDomain ? shortEmail(acc.email) : acc.email}
+                        <X className="h-3 w-3" />
                       </button>
-                      <StatusDot status={acc.status} />
-                    </div>
-
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground tnum">
-                      {soonest ? (
-                        <span>
-                          Recovers{" "}
-                          <span className="font-medium text-foreground">
-                            {formatResetClock(soonest.ts, nowSec, tz)}
-                          </span>{" "}
-                          <span className="text-muted-foreground">
-                            · {soonest.group} · {fmtDelta(soonest.ts - nowSec)}
-                          </span>
-                        </span>
-                      ) : (
-                        <span>No reset scheduled</span>
-                      )}
-                      <ChevronRight
-                        className="h-3.5 w-3.5 text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    </div>
-                    {acc.last_error && (
-                      <p className="w-full truncate text-xs text-amber-700 dark:text-amber-400" title={acc.last_error}>
-                        Last error{acc.last_error_at ? ` (${fmtAgo(acc.last_error_at, nowSec)})` : ""}: {acc.last_error}
-                      </p>
                     )}
                   </div>
-                );
-              })}
+                )}
+
+                <div className="inline-flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    aria-label="Detail view"
+                    aria-pressed={effectiveView === "cards"}
+                    onClick={() => setParams({ view: "cards" })}
+                    className={cn(
+                      "inline-flex h-11 w-11 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer",
+                      effectiveView === "cards"
+                        ? "bg-accent text-foreground"
+                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                    )}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Table view"
+                    aria-pressed={effectiveView === "table"}
+                    onClick={() => setParams({ view: "table" })}
+                    className={cn(
+                      "inline-flex h-11 w-11 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer",
+                      effectiveView === "table"
+                        ? "bg-accent text-foreground"
+                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                    )}
+                  >
+                    <Table2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
             </div>
-          ) : (
-            <div className="overflow-x-auto border-y border-border">
-              <table className="w-full table-fixed border-collapse text-left min-w-[760px]">
-                <thead>
-                  <tr className="border-b border-border text-[11px] font-medium text-muted-foreground">
-                    {(
-                      [
-                        { key: "email", label: "Account", cls: "w-[180px] py-2.5 pr-4" },
-                        { key: null, label: "Status", cls: "w-[96px] px-3 py-2.5" },
-                        { key: "gw", label: "Gemini Weekly", cls: "px-3 py-2.5" },
-                        { key: "g5", label: "Gemini 5h", cls: "px-3 py-2.5" },
-                        { key: "cw", label: "Claude·GPT Weekly", cls: "px-3 py-2.5" },
-                        { key: "c5", label: "Claude·GPT 5h", cls: "py-2.5 pl-3" },
-                      ] as const
-                    ).map((col) => {
-                      const isActive = col.key !== null && params.sort === col.key;
-                      return (
-                        <th
-                          key={col.label}
-                          aria-sort={
-                            isActive ? (params.dir === "asc" ? "ascending" : "descending") : undefined
-                          }
-                          className={cn(col.cls, "font-medium")}
-                        >
-                          {col.key ? (
-                            <button
-                              type="button"
-                              onClick={() => toggleSort(col.key)}
-                              className={cn(
-                                "inline-flex items-center gap-1 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer",
-                                isActive && "text-foreground"
-                              )}
-                            >
-                              <span>{col.label}</span>
-                              {isActive ? (
-                                params.dir === "asc" ? (
-                                  <ArrowUp className="h-3 w-3" />
-                                ) : (
-                                  <ArrowDown className="h-3 w-3" />
-                                )
-                              ) : (
-                                <ArrowUpDown className="h-2.5 w-2.5 opacity-45" />
-                              )}
-                            </button>
-                          ) : (
-                            col.label
-                          )}
-                        </th>
-                      );
-                    })}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/70">
-                  {filtered.map((acc: AccountUsage) => {
-                    const gw = findBucket(acc, "gemini", "weekly");
-                    const g5 = findBucket(acc, "gemini", "5h");
-                    const cw = findBucket(acc, "claude", "weekly");
-                    const c5 = findBucket(acc, "claude", "5h");
-                    const isBest = acc.email === pool.bestEmail && activeAccounts.length > 1;
-                    return (
-                      <tr key={acc.email} className="group transition-colors hover:bg-accent/35">
-                        <td className="py-3.5 pr-4 align-middle">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedEmail(acc.email)}
-                              className="truncate text-left text-[13px] font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
-                            >
-                              {hideDomain ? shortEmail(acc.email) : acc.email}
-                            </button>
-                            {isBest && (
-                              <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-medium text-foreground">
-                                Recommended
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={(e) => handleCopyEmail(e, acc.email)}
-                              className="shrink-0 rounded p-0.5 text-muted-foreground/65 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
-                              aria-label={`Copy ${acc.email}`}
-                            >
-                              <Copy className="h-3 w-3" />
-                            </button>
-                          </div>
-                        </td>
-                        <td className="px-3 py-3.5 align-middle">
+
+            {isLoading ? (
+              <div className="border-y border-border py-10 text-center text-xs text-muted-foreground">
+                Loading quota snapshot...
+              </div>
+            ) : !data && isError ? (
+              <div className="border-y border-red-500/30 py-5 text-xs text-red-700 dark:text-red-400">
+                Unable to reach `/api/usage`. Check that `agy-usage-web.service` is running.
+              </div>
+            ) : filtered.length === 0 ? (
+              <div className="border-y border-border py-10 text-center text-xs text-muted-foreground">
+                No accounts match current filters.
+              </div>
+            ) : effectiveView === "cards" ? (
+              <div className="account-list">
+                <div className="register-labels register-row" aria-hidden="true">
+                  <span>Account</span>
+                  <span>Weekly</span>
+                  <span>Next recovery</span>
+                </div>
+                {filtered.map((acc) => {
+                  const next = accountRecovery(acc.email);
+                  return (
+                    <article
+                      key={acc.email}
+                      className="account-card"
+                      onClick={() => setSelectedEmail(acc.email)}
+                    >
+                      <button
+                        type="button"
+                        className="register-row open-account"
+                        aria-haspopup="dialog"
+                        title={`Open details for ${acc.email}`}
+                      >
+                        <span className="account-name">
+                          <strong>{hideDomain ? shortEmail(acc.email) : acc.email}</strong>
                           <StatusDot status={acc.status} />
-                        </td>
-                        {[gw, g5, cw, c5].map((b, i) => (
-                          <td
-                            key={i}
-                            className={cn("py-3.5 align-middle", i === 3 ? "pl-3" : "px-3")}
+                          {acc.email === pool.bestEmail && pool.active > 1 && <small>Recommended</small>}
+                        </span>
+                        <span className="weekly-values">
+                          {(["gemini", "claude"] as const).map((key) => {
+                            const b = findBucket(acc, key, "weekly");
+                            return (
+                              <span key={key}>
+                                <ModelGlyph kind={key} className="h-3.5 w-3.5" />
+                                <span className="sr-only">
+                                  {key === "claude" ? "Claude·GPT" : "Gemini"} weekly{" "}
+                                </span>
+                                {b && !b.disabled ? b.pct + "%" : "—"}
+                              </span>
+                            );
+                          })}
+                        </span>
+                        <span className="row-recovery">
+                          {next ? (
+                            <>
+                              <strong>{formatResetClock(next.reset_ts, nowSec, tz)}</strong>
+                              <span>
+                                {next.group} · {fmtDeltaCompact(next.reset_ts - nowSec)}
+                              </span>
+                            </>
+                          ) : (
+                            "No reset scheduled"
+                          )}
+                        </span>
+                        <Plus size={18} aria-hidden="true" />
+                      </button>
+                      {acc.last_error && (
+                        <p className="text-xs text-amber-700 dark:text-amber-400 break-words">
+                          Last error{acc.last_error_at ? ` (${fmtAgo(acc.last_error_at, nowSec)})` : ""}:{" "}
+                          {acc.last_error}
+                        </p>
+                      )}
+                      {acc.status !== "exhausted" && (
+                        <>
+                          <button
+                            className="copy-address"
+                            onClick={(e) => handleCopyEmail(e, acc.email)}
+                            aria-label={`Copy ${acc.email}`}
                           >
-                            {b ? (
-                              <BucketRow bucket={b} nowSec={nowSec} tz={tz} hideLabel />
+                            <Copy size={14} /> Copy email
+                          </button>
+                          {acc.groups.length ? (
+                            <div className="bucket-columns">
+                              {acc.groups.map((g) => (
+                                <div key={g.name}>
+                                  <h3>{g.name}</h3>
+                                  {[...g.buckets]
+                                    .sort(
+                                      (a, b) => Number(b.window === "weekly") - Number(a.window === "weekly")
+                                    )
+                                    .map((b) => (
+                                      <BucketRow key={b.id} bucket={b} nowSec={nowSec} tz={tz} />
+                                    ))}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p>Awaiting first poll…</p>
+                          )}
+                        </>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="register-table overflow-x-auto border-y border-border">
+                <table className="w-full table-fixed border-collapse text-left min-w-[880px]">
+                  <thead>
+                    <tr className="border-b border-border text-xs font-medium text-muted-foreground">
+                      {(
+                        [
+                          { key: "email", label: "Account", cls: "w-[180px] py-2.5 pr-4" },
+                          { key: null, label: "Status", cls: "w-[96px] px-3 py-2.5" },
+                          { key: "gw", label: "Gemini Weekly", cls: "px-3 py-2.5" },
+                          { key: "g5", label: "Gemini 5h", cls: "px-3 py-2.5" },
+                          { key: "cw", label: "Claude·GPT Weekly", cls: "px-3 py-2.5" },
+                          { key: "c5", label: "Claude·GPT 5h", cls: "px-3 py-2.5" },
+                          { key: null, label: "Next recovery", cls: "pl-3 py-2.5" },
+                        ] as const
+                      ).map((col) => {
+                        const isActive = col.key !== null && params.sort === col.key;
+                        return (
+                          <th
+                            key={col.label}
+                            aria-sort={
+                              isActive ? (params.dir === "asc" ? "ascending" : "descending") : undefined
+                            }
+                            className={cn(col.cls, "font-medium")}
+                          >
+                            {col.key ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleSort(col.key)}
+                                className={cn(
+                                  "inline-flex items-center gap-1 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer",
+                                  isActive && "text-foreground"
+                                )}
+                              >
+                                <span>{col.label}</span>
+                                {isActive ? (
+                                  params.dir === "asc" ? (
+                                    <ArrowUp className="h-3 w-3" />
+                                  ) : (
+                                    <ArrowDown className="h-3 w-3" />
+                                  )
+                                ) : (
+                                  <ArrowUpDown className="h-2.5 w-2.5 opacity-45" />
+                                )}
+                              </button>
                             ) : (
-                              <span className="text-xs text-muted-foreground">—</span>
+                              col.label
+                            )}
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/70">
+                    {filtered.map((acc: AccountUsage) => {
+                      const next = accountRecovery(acc.email);
+                      const gw = findBucket(acc, "gemini", "weekly");
+                      const g5 = findBucket(acc, "gemini", "5h");
+                      const cw = findBucket(acc, "claude", "weekly");
+                      const c5 = findBucket(acc, "claude", "5h");
+                      const isBest = acc.email === pool.bestEmail && pool.active > 1;
+                      return (
+                        <tr
+                          key={acc.email}
+                          onClick={() => setSelectedEmail(acc.email)}
+                          className="group cursor-pointer transition-colors hover:bg-accent/35"
+                        >
+                          <td className="py-3.5 pr-4 align-middle">
+                            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedEmail(acc.email)}
+                                className="truncate text-left text-[13px] font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+                              >
+                                {hideDomain ? shortEmail(acc.email) : acc.email}{" "}
+                                <Plus size={15} className="inline" />
+                              </button>
+                              {isBest && (
+                                <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-xs font-medium text-foreground">
+                                  Recommended
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => handleCopyEmail(e, acc.email)}
+                                className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+                                aria-label={`Copy ${acc.email}`}
+                              >
+                                <Copy className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3.5 align-middle">
+                            <StatusDot status={acc.status} />
+                          </td>
+                          {[gw, g5, cw, c5].map((b, i) => (
+                            <td key={i} className={cn("py-3.5 align-middle", i === 3 ? "pl-3" : "px-3")}>
+                              {b ? (
+                                <BucketRow bucket={b} nowSec={nowSec} tz={tz} hideLabel />
+                              ) : (
+                                <span className="text-xs text-muted-foreground">—</span>
+                              )}
+                            </td>
+                          ))}
+                          <td className="pl-3 py-3.5 text-xs tnum">
+                            {next ? (
+                              <>
+                                <div>{formatResetClock(next.reset_ts, nowSec, tz)}</div>
+                                <div className="text-muted-foreground">
+                                  {fmtDeltaCompact(next.reset_ts - nowSec)}
+                                </div>
+                              </>
+                            ) : (
+                              "—"
                             )}
                           </td>
-                        ))}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {data && (
+              <div className="register-summary">
+                <span>
+                  Gemini{" "}
+                  <b>
+                    {pool.gemini.usable}/{pool.total}
+                  </b>{" "}
+                  usable
+                </span>
+                <span>
+                  Claude·GPT{" "}
+                  <b>
+                    {pool.claude.usable}/{pool.total}
+                  </b>{" "}
+                  usable
+                </span>
+              </div>
+            )}
+          </section>
 
-        {/* One timeline per account: the burn-down and the refills share an axis */}
-        {data && accounts.length > 0 && (
-          <Timeline
-            accounts={accounts}
-            items={data.upcoming_resets}
-            nowSec={nowSec}
-            tz={tz}
-            onSelectAccount={(email) => setSelectedEmail(email)}
-          />
-        )}
-      </div>
+          {/* One timeline per account: the burn-down and the refills share an axis */}
+          {data && accounts.length > 0 && (
+            <Timeline
+              accounts={accounts}
+              items={data.upcoming_resets}
+              nowSec={nowSec}
+              tz={tz}
+              onSelectAccount={(email) => setSelectedEmail(email)}
+            />
+          )}
+        </div>
+      </main>
 
       <AccountDetailDialog
         account={selectedAccount}

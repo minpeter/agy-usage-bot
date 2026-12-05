@@ -32,12 +32,7 @@ export function StatusDot({ status }: { status: AccountUsage["status"] }) {
   );
 }
 
-/**
- * Sleek monochrome quota bar with restrained pace marker:
- * - primary (Weekly constraint): h-[5px]
- * - secondary (5h sub-window): h-[3px]
- * - Bars stay calm monochrome when >= 20%; urgent pace shows via refined amber tick + forecast copy.
- */
+/** Compare remaining quota with the expected pace at this point in the window. */
 export function QuotaBar({
   pct,
   size = "primary",
