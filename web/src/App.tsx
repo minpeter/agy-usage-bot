@@ -19,7 +19,6 @@ import {
 } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import { AccountDetailDialog } from "@/components/AccountDetailDialog";
-import { AgyLogo } from "@/components/AgyLogo";
 import { DisabledTrack, QuotaBar, StatusDot } from "@/components/QuotaPrimitives";
 import { QuotaInstrument } from "@/components/QuotaInstrument";
 import { Timeline } from "@/components/Timeline";
@@ -68,9 +67,9 @@ function useTheme() {
   const [pref, setPref] = useState<ThemePref>(() => {
     try {
       const saved = localStorage.getItem("agy-theme");
-      return saved === "light" || saved === "system" ? saved : "dark";
+      return saved === "dark" || saved === "system" ? saved : "light";
     } catch {
-      return "dark";
+      return "light";
     }
   });
   const [sysDark, setSysDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -523,7 +522,7 @@ export default function App() {
         <div className="top-inner">
           <div className="brand-lockup">
             <div className="brand">
-              <AgyLogo className="brand-mark" />
+              <img className="official-mark" src="/antigravity-official.png" width="32" height="32" alt="" />
               Antigravity
             </div>
             {data && (
