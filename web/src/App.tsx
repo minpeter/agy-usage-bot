@@ -805,14 +805,12 @@ export default function App() {
                           {acc.email === pool.bestEmail && pool.active > 1 && <small>Recommended</small>}
                         </span>
                         <span className="weekly-values">
+                          <span className="weekly-caption">Weekly</span>
                           {(["gemini", "claude"] as const).map((key) => {
                             const b = findBucket(acc, key, "weekly");
                             return (
                               <span key={key}>
-                                <ModelGlyph kind={key} className="h-3.5 w-3.5" />
-                                <span className="sr-only">
-                                  {key === "claude" ? "Claude·GPT" : "Gemini"} weekly{" "}
-                                </span>
+                                <span>{familyName(key)}</span>
                                 {b && !b.disabled ? b.pct + "%" : "—"}
                               </span>
                             );
