@@ -981,3 +981,12 @@ h2 {
 :root:not(.dark) .led-meter .zero { color: #943a2c; }
 .channel-account { border-color: var(--border); }
 .led-meter svg { height: 4px; }
+
+.family-list { border-top: 1px solid var(--border); }
+.family-row { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 16px; align-items: center; padding: 18px 0; border-bottom: 1px solid var(--border); }
+.family-row h2 { display: flex; gap: 9px; align-items: center; font-size: 20px; }
+.family-row p, .family-row > span { color: var(--muted-foreground); font-size: 14px; }
+.family-row p button { text-decoration: underline; color: var(--foreground); }
+.quota-details { margin-top: 24px; border-top: 1px solid var(--border); }
+.quota-details summary { cursor: pointer; padding: 16px 0; }
+@media(max-width: 650px) { .family-row { grid-template-columns: 1fr; gap: 4px; } }

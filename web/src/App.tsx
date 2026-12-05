@@ -602,7 +602,7 @@ export default function App() {
         <div className="title-band">
           <div>
             <h1>
-              Account quotas
+              Model availability
             </h1>
           </div>
           {data && (
@@ -614,24 +614,33 @@ export default function App() {
             </p>
           )}
         </div>
-        {data && (
-          <QuotaInstrument
-            accounts={accounts}
-            usable={pool.active}
-            best={pool.bestAccount}
-            exhausted={pool.exhausted}
-            verdict={verdict.text}
-            resets={data.upcoming_resets}
-            next={nextRecovery}
-            now={nowSec}
-            tz={tz}
-            onSelect={setSelectedEmail}
-            onCopy={handleCopyEmail}
-          />
-        )}
+        {data && <section className="family-list" aria-label="Usable accounts by model family">
+          {(["gemini", "claude"] as const).map(key => {
+            const choices = accounts.map(account => {
+              const weekly = findBucket(account, key, "weekly");
+              const short = findBucket(account, key, "5h");
+              const measured = weekly && short && !["pending", "error"].includes(account.status);
+              const usable = measured && account.status !== "exhausted" && !weekly.disabled && !short.disabled && weekly.pct > 0 && short.pct > 0;
+              const blocked = measured ? [weekly, short].filter(b => b.pct <= 0 && !(b === short && b.disabled && weekly.pct <= 0 && b.remaining > 0)) : [];
+              const reset = blocked.length && blocked.every(b => b.reset_ts && b.reset_ts > nowSec)
+                ? Math.max(...blocked.map(b => b.reset_ts!)) : null;
+              return { account, weekly, short, usable, reset,
+                score: usable ? Math.min(weekly.pct, short.pct) : 0 };
+            });
+            const usable = choices.filter(c => c.usable).sort((a, b) => b.score - a.score);
+            const firstReset = choices.filter(c => c.reset !== null).sort((a, b) => a.reset! - b.reset!)[0];
+            const choice = usable[0] ?? firstReset;
+            return <div className="family-row" key={key}>
+              <h2><ModelGlyph kind={key} className="h-5 w-5" />{key === "gemini" ? "Gemini" : "Claude·GPT"}</h2>
+              <div><strong>{accounts.length ? usable.length + " of " + accounts.length + " usable" : "Awaiting accounts"}</strong>
+                {choice && <p>{choice.usable ? "Recommended account" : "Earliest expected refill"} · <button onClick={() => setSelectedEmail(choice.account.email)}>{shortEmail(choice.account.email)}</button></p>}</div>
+              <span>{choice?.usable ? `5h ${choice.short?.pct}% · Weekly ${choice.weekly?.pct}%` : choice?.reset ? formatResetClock(choice.reset, nowSec, tz) + " · " + fmtDeltaCompact(choice.reset - nowSec) : "No confirmed refill time"}</span>
+            </div>;
+          })}
+        </section>}
         <div className={cn("lower-deck", effectiveView === "table" && "table-mode")}>
           <section className="register">
-            <h2>Account register</h2>
+            <h2>Accounts</h2>
             <div className="register-tools">
               <div className="filter-bank" role="group" aria-label="Filter account status">
                 {(
@@ -976,6 +985,21 @@ export default function App() {
             />
           )}
         </div>
+        {data && <details className="quota-details"><summary>Pool totals and quota history</summary>
+          <QuotaInstrument
+            accounts={accounts}
+            usable={pool.active}
+            best={pool.bestAccount}
+            exhausted={pool.exhausted}
+            verdict={verdict.text}
+            resets={data.upcoming_resets}
+            next={nextRecovery}
+            now={nowSec}
+            tz={tz}
+            onSelect={setSelectedEmail}
+            onCopy={handleCopyEmail}
+          />
+        </details>}
       </main>
 
       <AccountDetailDialog
