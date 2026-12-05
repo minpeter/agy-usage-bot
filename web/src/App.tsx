@@ -361,10 +361,13 @@ export default function App() {
     const usable = choices.filter(c => c.usable).sort((a, b) => b.score - a.score);
     const firstReset = choices.filter(c => c.reset !== null).sort((a, b) => a.reset! - b.reset!)[0];
     const choice = usable[0] ?? firstReset;
-    return { key, usable, choice };
+    return { key, usable, choice, refills: choices.flatMap(c => c.reset === null ? [] : [{ key, email: c.account.email, reset: c.reset }]) };
   }).sort((a, b) => Number(Boolean(b.usable.length)) - Number(Boolean(a.usable.length))
     || (a.choice?.reset ?? Infinity) - (b.choice?.reset ?? Infinity));
   const usableAccounts = new Set(families.flatMap(f => f.usable.map(c => c.account.email))).size;
+  const refills = families.flatMap(f => f.refills).sort((a, b) => a.reset - b.reset);
+  const nextRefill = !usableAccounts && refills[0];
+  const familyName = (key: "gemini" | "claude") => key === "gemini" ? "Gemini" : "Claude·GPT";
   const allWeeklyEmpty = accounts.length > 0 && accounts.every(a => a.status === "exhausted"
     && (["gemini", "claude"] as const).every(key => findBucket(a, key, "weekly")?.pct === 0));
   const hideDomain = useMemo(() => allShareDomain(accounts), [accounts]);
@@ -622,20 +625,21 @@ export default function App() {
       <main className="deck-main">
         <div className="title-band">
           <div>
+            {nextRefill && <p>Next expected refill</p>}
             <h1>
-              {usableAccounts ? `${usableAccounts} usable ${usableAccounts === 1 ? "account" : "accounts"}` : allWeeklyEmpty ? "Weekly quota exhausted on all accounts" : accounts.length ? "No confirmed usable account" : "Awaiting account data"}
+              {nextRefill ? formatResetClock(nextRefill.reset, nowSec, tz) : usableAccounts ? `${usableAccounts} usable ${usableAccounts === 1 ? "account" : "accounts"}` : allWeeklyEmpty ? "Weekly quota exhausted on all accounts" : accounts.length ? "No confirmed usable account" : "Awaiting account data"}
             </h1>
+            {nextRefill && <p>{[...new Set(refills.filter(r => r.reset === nextRefill.reset).map(r => familyName(r.key)))].join(" / ")} · in {fmtDeltaCompact(nextRefill.reset - nowSec)} ({data?.tz ?? "UTC"})</p>}
           </div>
-          {data && (
-            <p className="updated">
-              Updated{" "}
-              <time dateTime={new Date((newestSeen || data.generated_at) * 1000).toISOString()}>
-                {formatTimestamp(newestSeen || data.generated_at, { iana: "Asia/Seoul" })} KST
-              </time>
-            </p>
-          )}
         </div>
-        {data && <section className="family-list" aria-label="Usable accounts by model family">
+        {nextRefill && <section className="refills" aria-label="Expected refills by account">
+          {refills.map(r => <div key={r.key + r.email}>
+            <time dateTime={new Date(r.reset * 1000).toISOString()}>{formatResetClock(r.reset, nowSec, tz)}</time>
+            <button onClick={() => setSelectedEmail(r.email)}>{shortEmail(r.email)}</button>
+            <span>{familyName(r.key)}</span>
+          </div>)}
+        </section>}
+        {data && !nextRefill && <section className="family-list" aria-label="Usable accounts by model family">
           {families.map(({ key, usable, choice }) => {
             return <div className="family-row" key={key}>
               <h2><ModelGlyph kind={key} className="h-5 w-5" />{key === "gemini" ? "Gemini" : "Claude·GPT"}</h2>
@@ -961,26 +965,9 @@ export default function App() {
                 </table>
               </div>
             )}
-            {data && (
-              <div className="register-summary">
-                <span>
-                  Gemini{" "}
-                  <b>
-                    {pool.gemini.usable}/{pool.total}
-                  </b>{" "}
-                  usable
-                </span>
-                <span>
-                  Claude·GPT{" "}
-                  <b>
-                    {pool.claude.usable}/{pool.total}
-                  </b>{" "}
-                  usable
-                </span>
-              </div>
-            )}
           </section>
-
+        </div>
+        {data && <details className="quota-details"><summary>Pool totals and quota history</summary>
           {/* One timeline per account: the burn-down and the refills share an axis */}
           {data && accounts.length > 0 && (
             <Timeline
@@ -991,8 +978,6 @@ export default function App() {
               onSelectAccount={(email) => setSelectedEmail(email)}
             />
           )}
-        </div>
-        {data && <details className="quota-details"><summary>Pool totals and quota history</summary>
           <QuotaInstrument
             accounts={accounts}
             usable={pool.active}
