@@ -987,18 +987,18 @@ h2 {
 .family-row h2 { display: flex; gap: 9px; align-items: center; font-size: 20px; }
 .family-row p, .family-row > span { color: var(--muted-foreground); font-size: 14px; }
 .family-row p button { text-decoration: underline; color: var(--foreground); }
-.quota-details { margin-top: 24px; border-top: 1px solid var(--border); }
+.quota-details { margin-top: clamp(32px, 4vw, 48px); border-top: 1px solid var(--border); }
 .quota-details summary { cursor: pointer; padding: 16px 0; }
 @media(max-width: 650px) { .family-row { grid-template-columns: 1fr; gap: 4px; } }
 
 .lower-deck, .lower-deck.table-mode { grid-template-columns: minmax(0, 1fr); }
 
-.refill-overview { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: clamp(20px,5vw,80px); margin: 26px 0 32px; }
+.refill-overview { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: clamp(20px,5vw,80px); margin: 26px 0 clamp(36px, 4vw, 56px); }
 .refill-overview .title-band { align-self: start; margin: 0; padding: 0; }
 .refill-overview h1 { margin: 8px 0; font-size: clamp(42px,5vw,72px); line-height: 1; letter-spacing: -.055em; }
 .refill-zone, .refills small { color: var(--muted-foreground); }
 .first-refill { display: flex; align-items: center; gap: 6px; margin-top: 16px; font-weight: 600; }
-.refills h2 { margin-bottom: 5px; font-size: 16px; font-weight: 600; }
+.refills h2 { margin-bottom: 10px; font-size: 16px; font-weight: 600; }
 .refills button { display: grid; width: 100%; grid-template-columns: 6.5em minmax(0,1fr) auto; align-items: center; gap: 12px; text-align: left; padding: 6px 0; border-top: 1px solid var(--border); }
 .refills button:hover strong, .first-refill:hover { text-decoration: underline; }
 .refills time { font-variant-numeric: tabular-nums; }
@@ -1014,7 +1014,7 @@ h2 {
 .refill-day button:first-child { border: 0; }
 .refill-day button small { font-size: 12px; }
 @media(min-width: 900px) { .refill-day button span { display:flex; align-items:baseline; flex-wrap: wrap; gap: 0 8px; } }
-@media(max-width: 680px) { .refill-overview { margin-block: 16px 24px; gap: 18px; } }
+@media(max-width: 680px) { .refill-overview { margin-block: 16px 36px; gap: 28px; } }
 
 .lucide { stroke-width: 1.75; flex-shrink: 0; }
 details > summary { list-style: none; cursor: pointer; }
