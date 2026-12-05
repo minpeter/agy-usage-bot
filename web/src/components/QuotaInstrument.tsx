@@ -7,74 +7,13 @@ const CHANNELS = [
   { key: "claude", label: "Claude·GPT" },
 ] as const;
 const WEEK = 7 * 86400;
-const scale = Array.from({ length: 81 }, (_, i) => i);
-
 function QuotaDial({ percent }: { percent: number | null }) {
-  const angle = (value: number) => -124 + (248 * value) / 100;
-  const color =
-    percent === null ? "#aeb6ac" : percent === 0 ? "#ef6b5b" : percent < 50 ? "#f0b356" : "#4ee69a";
+  const caption = "Usable accounts";
   return (
-    <svg
-      className="quota-dial"
-      viewBox="0 0 300 300"
-      role="img"
-      aria-label={percent === null ? "No quota measurement" : `Usable quota: ${percent}%`}
-    >
-      <defs>
-        <linearGradient id="dial-rim" x2=".7" y2="1" gradientUnits="objectBoundingBox">
-          <stop stopColor="#969b92" />
-          <stop offset=".36" stopColor="#393d37" />
-          <stop offset=".7" stopColor="#131612" />
-          <stop offset="1" stopColor="#6e736a" />
-        </linearGradient>
-        <radialGradient id="dial-face">
-          <stop stopColor="#30372f" />
-          <stop offset=".82" stopColor="#20261f" />
-          <stop offset="1" stopColor="#151915" />
-        </radialGradient>
-      </defs>
-      <circle cx="150" cy="150" r="146" fill="url(#dial-rim)" stroke="#555b53" strokeWidth="2" />
-      <circle cx="150" cy="150" r="138" fill="url(#dial-face)" stroke="#0d100d" strokeWidth="3" />
-      {scale.map((i) => (
-        <line
-          key={i}
-          x1="150"
-          x2="150"
-          y1="23"
-          y2={i % 8 ? 29 : 36}
-          transform={`rotate(${angle(i * 1.25)} 150 150)`}
-          stroke={i % 8 ? "#899386" : "#d9dfd5"}
-          strokeWidth={i % 8 ? 1.4 : 2.6}
-        />
-      ))}
-      <path d="M 61.3 209.8 A 107 107 0 1 1 238.7 209.8" fill="none" stroke="#798574" />
-      {[0, 25, 50, 75, 100].map((n) => {
-        const a = (angle(n) * Math.PI) / 180;
-        return (
-          <text
-            key={n}
-            x={150 + 88 * Math.sin(a)}
-            y={156 - 88 * Math.cos(a)}
-            textAnchor="middle"
-            fill="#e5eade"
-            fontSize="18"
-          >
-            {n}
-          </text>
-        );
-      })}
-      {percent !== null && (
-        <g transform={`rotate(${angle(percent)} 150 150)`}>
-          <path d="M150 38 L155 151 L153 171 L147 171 L145 151 Z" fill={color} stroke="#141814" />
-        </g>
-      )}
-      <circle cx="150" cy="150" r="13" fill="#272e26" stroke="#b0b8aa" strokeWidth="2" />
-      <circle cx="150" cy="150" r="5" fill={color} />
-      <rect x="116" y="198" width="68" height="32" rx="4" fill="#141913" stroke="#4a5245" />
-      <text x="150" y="221" textAnchor="middle" fill="#e5eade" fontSize="21">
-        {percent === null ? "—" : `${percent}%`}
-      </text>
-    </svg>
+    <div className="usage-reading">
+      <strong>{percent === null ? "—" : Math.round(percent) + "%"}</strong>
+      {percent !== null && <meter aria-label={caption} min={0} max={100} value={percent} />}
+    </div>
   );
 }
 
@@ -186,11 +125,11 @@ export function QuotaInstrument({
 }: InstrumentProps) {
   const percent = accounts.length ? Math.round((100 * usable) / accounts.length) : null;
   return (
-    <section className="enclosure" aria-label="Quota instruments">
+    <section className="enclosure" aria-label="Account availability and distribution">
       <div className="gauge-plate">
         <Fasteners />
         <div className="instrument-caption">
-          <span>Usable quota dial</span>
+          <span>Account availability</span>
           <span>Ratio / %</span>
         </div>
         <div className="gauge-layout">

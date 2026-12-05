@@ -602,7 +602,7 @@ export default function App() {
       <main className="deck-main">
         <div className="title-band">
           <div>
-            <p className="instrument-caption">Quota instrument</p>
+            <p className="instrument-caption">Account usage</p>
             <h1>
               Antigravity <span>/ Quota deck</span>
             </h1>
