@@ -992,9 +992,15 @@ h2 {
 @media(max-width: 650px) { .family-row { grid-template-columns: 1fr; gap: 4px; } }
 
 .lower-deck, .lower-deck.table-mode { grid-template-columns: minmax(0, 1fr); }
-.refills { margin-bottom: 28px; }
-.refills > div { display: grid; grid-template-columns: 8rem minmax(0,1fr) 7rem; align-items: baseline; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
-.refills time { font-variant-numeric: tabular-nums; font-weight: 600; }
-.refills button { text-align: left; overflow-wrap: anywhere; text-decoration: underline; }
-.refills span { text-align: right; color: var(--muted-foreground); }
-@media(max-width: 550px) { .refills > div { grid-template-columns: 6rem minmax(0,1fr) auto; } }
+
+.refill-overview { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: clamp(20px,5vw,80px); margin: 26px 0 32px; }
+.refill-overview .title-band { align-self: start; margin: 0; padding: 0; }
+.refill-overview h1 { margin: 8px 0; font-size: clamp(42px,5vw,72px); line-height: 1; letter-spacing: -.055em; }
+.refill-zone, .refills small { color: var(--muted-foreground); }
+.first-refill { display: flex; align-items: center; gap: 6px; margin-top: 16px; font-weight: 600; }
+.refills h2 { margin-bottom: 5px; font-size: 16px; font-weight: 600; }
+.refills button { display: grid; width: 100%; grid-template-columns: 6.5em minmax(0,1fr) auto; align-items: center; gap: 12px; text-align: left; padding: 6px 0; border-top: 1px solid var(--border); }
+.refills button:hover strong, .first-refill:hover { text-decoration: underline; }
+.refills time { font-variant-numeric: tabular-nums; }
+.refills small { display: block; overflow-wrap: anywhere; }
+@media(max-width: 680px) { .refill-overview { grid-template-columns: minmax(0,1fr); } }

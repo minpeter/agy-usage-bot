@@ -5,6 +5,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ChevronRight,
   Plus,
   Copy,
   LayoutGrid,
@@ -623,22 +624,33 @@ export default function App() {
         </div>
       </header>
       <main className="deck-main">
+        <div className={nextRefill ? "refill-overview" : undefined}>
         <div className="title-band">
           <div>
             {nextRefill && <p>Next expected refill</p>}
             <h1>
               {nextRefill ? formatResetClock(nextRefill.reset, nowSec, tz) : usableAccounts ? `${usableAccounts} usable ${usableAccounts === 1 ? "account" : "accounts"}` : allWeeklyEmpty ? "Weekly quota exhausted on all accounts" : accounts.length ? "No confirmed usable account" : "Awaiting account data"}
             </h1>
-            {nextRefill && <p>{[...new Set(refills.filter(r => r.reset === nextRefill.reset).map(r => familyName(r.key)))].join(" / ")} · in {fmtDeltaCompact(nextRefill.reset - nowSec)} ({data?.tz ?? "UTC"})</p>}
+            {nextRefill && <>
+              <p className="refill-zone">In {fmtDeltaCompact(nextRefill.reset - nowSec)} · {data?.tz ?? "UTC"}</p>
+              {refills.filter(r => r.reset === nextRefill.reset).map(r =>
+                <button className="first-refill" key={r.key + r.email} onClick={() => setSelectedEmail(r.email)}>
+                  <ModelGlyph kind={r.key} className="h-4 w-4" />{familyName(r.key)} · {shortEmail(r.email)} <ChevronRight size={14} />
+                </button>)}
+            </>}
           </div>
         </div>
-        {nextRefill && <section className="refills" aria-label="Expected refills by account">
-          {refills.map(r => <div key={r.key + r.email}>
-            <time dateTime={new Date(r.reset * 1000).toISOString()}>{formatResetClock(r.reset, nowSec, tz)}</time>
-            <button onClick={() => setSelectedEmail(r.email)}>{shortEmail(r.email)}</button>
-            <span>{familyName(r.key)}</span>
-          </div>)}
-        </section>}
+        {nextRefill && refills.some(r => r.reset > nextRefill.reset) &&
+          <section className="refills" aria-label="Later expected refills">
+            <h2>Later refills</h2>
+            {refills.filter(r => r.reset > nextRefill.reset).map(r =>
+              <button key={r.key + r.email} onClick={() => setSelectedEmail(r.email)}>
+                <time dateTime={new Date(r.reset * 1000).toISOString()}>{formatResetClock(r.reset, nowSec, tz)}</time>
+                <span><strong>{familyName(r.key)}</strong><small>{shortEmail(r.email)}</small></span>
+                <ChevronRight size={15} />
+              </button>)}
+          </section>}
+        </div>
         {data && !nextRefill && <section className="family-list" aria-label="Usable accounts by model family">
           {families.map(({ key, usable, choice }) => {
             return <div className="family-row" key={key}>
