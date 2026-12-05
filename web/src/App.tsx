@@ -1,3 +1,4 @@
+import { AgyLogo } from "@/components/AgyLogo";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { parseAsString, parseAsStringLiteral, useQueryState, useQueryStates } from "nuqs";
@@ -559,7 +560,7 @@ export default function App() {
         <div className="top-inner">
           <div className="brand-lockup">
             <div className="brand">
-              <img className="official-mark" src="/antigravity-official.png" width="32" height="32" alt="" />
+              <AgyLogo className="official-mark" />
               Antigravity
             </div>
             {data && (
